@@ -29,8 +29,11 @@ export async function runConfig(config) {
   }))
 }
 
-export async function getMap() {
-  return readJson(await fetch(apiPath('/map')))
+export async function getMap(robotId = '') {
+  const params = new URLSearchParams()
+  if (robotId && robotId !== 'default') params.set('robot_id', robotId)
+  const qs = params.toString()
+  return readJson(await fetch(apiPath(`/map${qs ? `?${qs}` : ''}`)))
 }
 
 export async function getSlamMapMeta() {
@@ -71,4 +74,36 @@ export async function testSsh({ host, user = 'ubuntu', port = 22 }) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ host, user, port }),
   }))
+}
+
+export async function runAgentFleet(instructions, model) {
+  return readJson(await fetch(apiPath('/agent/run_fleet'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ instructions, ...(model ? { model } : {}) }),
+  }))
+}
+
+export async function getAgentFleetJob(jobId) {
+  return readJson(await fetch(apiPath(`/agent/fleet_job/${jobId}`)))
+}
+
+export async function getSimulationOptions() {
+  return readJson(await fetch(apiPath('/simulation/options')))
+}
+
+export async function getSimulationStatus() {
+  return readJson(await fetch(apiPath('/simulation/status')))
+}
+
+export async function startSimulation({ mode, world, robots }) {
+  return readJson(await fetch(apiPath('/simulation/start'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode, world, robots }),
+  }))
+}
+
+export async function stopSimulation() {
+  return readJson(await fetch(apiPath('/simulation/stop'), { method: 'POST' }))
 }

@@ -8,11 +8,17 @@ import base64
 import json
 import math
 import os
+import shlex
+import signal
 import struct
 import subprocess
 import threading
+import time
 import zlib
+
+import yaml
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -23,6 +29,16 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ros_bridge import RosBridge
+from agents import Analyst, Executor, Planner
+
+# Robôs simulados (mesma variável usada pelos launch files ROS 2 — precisa
+# bater com quem realmente existe no Gazebo). SLAM/Nav2 publicam map,
+# amcl_pose e tf por-robô em /<id>/..., não mais em tópicos globais. Ver
+# fleet_orchestrator._setup_robot_tf.
+_ROBOTS = [r.strip() for r in os.environ.get("FLEET_ROBOTS", "tb1,tb2").split(",") if r.strip()]
+# Robô usado como default no campo "pose"/"/api/map" sem robot_id explícito
+# (compat com clientes antigos que não sabem que existe mais de um robô).
+_STATUS_ROBOT_ID = os.environ.get("FLEET_STATUS_ROBOT") or (_ROBOTS[0] if _ROBOTS else "tb1")
 
 # Raiz do projeto (fleet-ui/). Use FLEET_WS para sobrescrever.
 WORKSPACE = os.environ.get("FLEET_WS") or str(Path(__file__).resolve().parent.parent)
@@ -32,8 +48,8 @@ _bridge = RosBridge(ROS_WS, ros_distro=os.environ.get("ROS_DISTRO", "jazzy"))
 
 # Status da frota (atualizado pelo subscriber ROS em thread)
 _fleet_status: dict = {"robots": []}
-_robot_pose: dict = {"x": 0.0, "y": 0.0, "yaw": 0.0, "valid": False}
-_map_meta: dict = {}  # resolution, origin_x, origin_y, width, height, png_b64
+_robot_poses: dict[str, dict] = {rid: {"x": 0.0, "y": 0.0, "yaw": 0.0, "valid": False} for rid in _ROBOTS}
+_map_metas: dict[str, dict] = {}  # robot_id -> {resolution, origin_x, origin_y, width, height, png_b64}
 _status_lock = threading.Lock()
 _ws_clients: list[WebSocket] = []
 
@@ -108,6 +124,33 @@ class SshTestRequest(BaseModel):
     port: int = 22
 
 
+class AgentRunRequest(BaseModel):
+    instruction: str
+    model: str = "claude-sonnet-5"
+
+
+class AgentFleetRunRequest(BaseModel):
+    instructions: dict[str, str]  # robot_id → instrução
+    model: str = "claude-sonnet-5"
+
+
+class RunCampaignRequest(BaseModel):
+    robot: str = "default"
+    route: str = "percurso1"
+    points: list[list[float]] = Field(default_factory=list)  # waypoints da gravação baseline
+    repetitions: int = 3
+    collect: bool = True
+    topics: list[str] = Field(default_factory=lambda: ["scan", "odom", "imu", "pose"])
+    return_to_start: list[float] | None = None
+    run_id: str | None = None  # gerado automaticamente se omitido
+
+
+class StartSimulationRequest(BaseModel):
+    mode: Literal["single", "multi"] = "single"
+    world: str = "warehouse"
+    robots: list[str] = Field(default_factory=lambda: ["tb1", "tb2"])  # ignorado se mode="single"
+
+
 def _model_dump(model: BaseModel) -> dict:
     if hasattr(model, "model_dump"):
         return model.model_dump()
@@ -150,56 +193,97 @@ async def lifespan(app: FastAPI):
                         for r in msg.robots
                     ]
 
-            def amcl_cb(msg):
-                p = msg.pose.pose.position
-                q = msg.pose.pose.orientation
-                yaw = math.atan2(
-                    2.0 * (q.w * q.z + q.x * q.y),
-                    1.0 - 2.0 * (q.y * q.y + q.z * q.z),
-                )
-                with _status_lock:
-                    _robot_pose.update({"x": p.x, "y": p.y, "yaw": yaw, "valid": True})
-
-            # TF lookup: map → base_link (TurtleBot4 usa base_link)
+            # TF lookup: map -> base_link por robô (fallback contínuo; /pose
+            # do slam_toolbox só publica esporadicamente, não dá pose ao
+            # vivo). tf2_ros.TransformListener hardcoda a subscrição em /tf e
+            # /tf_static (tópicos globais); nesse branch cada robô publica em
+            # /<id>/tf, então replicamos manualmente 1 Buffer + subscrições
+            # namespaced por robô (mesmo padrão de
+            # fleet_orchestrator._setup_robot_tf). Executor trocado para
+            # MultiThreadedExecutor logo abaixo para não deixar o volume alto
+            # de /tf de N robôs atrasar fleet/status e os N maps.
             import tf2_ros
             from rclpy.time import Time as RclpyTime
-            tf_buffer = tf2_ros.Buffer()
-            tf2_ros.TransformListener(tf_buffer, node)
+            from rclpy.qos import QoSProfile, DurabilityPolicy, HistoryPolicy
+            from tf2_msgs.msg import TFMessage
 
-            def tf_timer_cb():
-                try:
-                    t = tf_buffer.lookup_transform("map", "base_link", RclpyTime())
-                    tr = t.transform.translation
-                    q = t.transform.rotation
+            def _setup_robot(rid: str) -> None:
+                prefix = f"/{rid}" if rid else ""
+                tf_buffer = tf2_ros.Buffer()
+
+                def _tf_dynamic_cb(msg):
+                    for t in msg.transforms:
+                        tf_buffer.set_transform(t, "default_authority")
+
+                def _tf_static_cb(msg):
+                    for t in msg.transforms:
+                        tf_buffer.set_transform_static(t, "default_authority")
+
+                node.create_subscription(
+                    TFMessage, f"{prefix}/tf", _tf_dynamic_cb,
+                    QoSProfile(depth=100, durability=DurabilityPolicy.VOLATILE, history=HistoryPolicy.KEEP_LAST),
+                )
+                node.create_subscription(
+                    TFMessage, f"{prefix}/tf_static", _tf_static_cb,
+                    QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL, history=HistoryPolicy.KEEP_LAST),
+                )
+
+                def tf_timer_cb():
+                    try:
+                        t = tf_buffer.lookup_transform("map", "base_link", RclpyTime())
+                        tr = t.transform.translation
+                        q = t.transform.rotation
+                        yaw = math.atan2(
+                            2.0 * (q.w * q.z + q.x * q.y),
+                            1.0 - 2.0 * (q.y * q.y + q.z * q.z),
+                        )
+                        with _status_lock:
+                            _robot_poses.setdefault(rid, {}).update(
+                                {"x": tr.x, "y": tr.y, "yaw": yaw, "valid": True}
+                            )
+                    except Exception:
+                        pass
+
+                node.create_timer(0.1, tf_timer_cb)
+
+                def amcl_cb(msg):
+                    p = msg.pose.pose.position
+                    q = msg.pose.pose.orientation
                     yaw = math.atan2(
                         2.0 * (q.w * q.z + q.x * q.y),
                         1.0 - 2.0 * (q.y * q.y + q.z * q.z),
                     )
                     with _status_lock:
-                        _robot_pose.update({"x": tr.x, "y": tr.y, "yaw": yaw, "valid": True})
-                except Exception:
-                    pass
+                        _robot_poses.setdefault(rid, {}).update(
+                            {"x": p.x, "y": p.y, "yaw": yaw, "valid": True}
+                        )
 
-            node.create_timer(0.1, tf_timer_cb)
+                node.create_subscription(PoseWithCovarianceStamped, f"{prefix}/amcl_pose", amcl_cb, 10)
+                node.create_subscription(PoseWithCovarianceStamped, f"{prefix}/pose", amcl_cb, 10)
 
-            def map_cb(msg):
-                info = msg.info
-                if info.width == 0 or info.height == 0:
-                    return
-                try:
-                    png = _encode_map_png(list(msg.data), info.width, info.height)
-                    b64 = base64.b64encode(png).decode()
-                    with _status_lock:
-                        _map_meta.update({
-                            "resolution": info.resolution,
-                            "origin_x": info.origin.position.x,
-                            "origin_y": info.origin.position.y,
-                            "width": info.width,
-                            "height": info.height,
-                            "png_b64": b64,
-                        })
-                except Exception as e:
-                    node.get_logger().warning(f"map_cb error: {e}")
+                def map_cb(msg):
+                    info = msg.info
+                    if info.width == 0 or info.height == 0:
+                        return
+                    try:
+                        png = _encode_map_png(list(msg.data), info.width, info.height)
+                        b64 = base64.b64encode(png).decode()
+                        with _status_lock:
+                            _map_metas[rid] = {
+                                "resolution": info.resolution,
+                                "origin_x": info.origin.position.x,
+                                "origin_y": info.origin.position.y,
+                                "width": info.width,
+                                "height": info.height,
+                                "png_b64": b64,
+                            }
+                    except Exception as e:
+                        node.get_logger().warning(f"map_cb({rid!r}) error: {e}")
+
+                node.create_subscription(OccupancyGrid, f"{prefix}/map", map_cb, 1)
+
+            for _rid in _ROBOTS:
+                _setup_robot(_rid)
 
             # Verifica Nav2 periodicamente via ros2 action list (mais confiável que ActionClient)
             def nav2_check_cb():
@@ -218,10 +302,9 @@ async def lifespan(app: FastAPI):
             node.create_timer(3.0, nav2_check_cb)
 
             node.create_subscription(FleetStatus, "fleet/status", fleet_cb, 10)
-            node.create_subscription(PoseWithCovarianceStamped, "amcl_pose", amcl_cb, 10)
-            node.create_subscription(PoseWithCovarianceStamped, "pose", amcl_cb, 10)
-            node.create_subscription(OccupancyGrid, "map", map_cb, 1)
-            rclpy.spin(node)
+            executor = rclpy.executors.MultiThreadedExecutor()
+            executor.add_node(node)
+            executor.spin()
             node.destroy_node()
             rclpy.shutdown()
         except Exception as e:
@@ -236,10 +319,23 @@ app = FastAPI(title="Fleet UI API", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=_cors_origins(), allow_methods=["*"], allow_headers=["*"])
 
 
+_EMPTY_POSE = {"x": 0.0, "y": 0.0, "yaw": 0.0, "valid": False}
+
+
+def _status_payload() -> dict:
+    # "pose" (singular) fica de compat com quem ainda não sabe que existe
+    # mais de um robô; "poses" traz todos, é o que a UI multi-robô usa.
+    return {
+        **_fleet_status,
+        "pose": _robot_poses.get(_STATUS_ROBOT_ID, _EMPTY_POSE),
+        "poses": _robot_poses,
+    }
+
+
 @app.get("/api/status")
 async def get_status():
     with _status_lock:
-        return {**_fleet_status, "pose": _robot_pose}
+        return _status_payload()
 
 
 @app.websocket("/ws/status")
@@ -248,12 +344,12 @@ async def websocket_status(websocket: WebSocket):
     _ws_clients.append(websocket)
     try:
         with _status_lock:
-            payload = {**_fleet_status, "pose": _robot_pose}
+            payload = _status_payload()
         await websocket.send_text(json.dumps(payload))
         while True:
             await asyncio.sleep(0.25)
             with _status_lock:
-                payload = {**_fleet_status, "pose": _robot_pose}
+                payload = _status_payload()
             await websocket.send_text(json.dumps(payload))
     except WebSocketDisconnect:
         pass
@@ -263,7 +359,6 @@ async def websocket_status(websocket: WebSocket):
 
 
 import uuid
-import shlex
 
 _jobs: dict = {}   # job_id → {running, lines, result, error}
 
@@ -286,34 +381,17 @@ async def run_config(cfg: RunConfigRequest):
     _jobs[job_id] = {"running": True, "lines": [], "result": None, "error": None, "exit_code": None}
 
     def _run():
-        env = {**_ros_env(), "PYTHONUNBUFFERED": "1"}
-        ros_setup = f"source /opt/ros/jazzy/setup.bash 2>/dev/null; source {ROS_WS}/install/setup.bash 2>/dev/null; "
-        shell_cmd = ros_setup + " ".join(shlex.quote(c) for c in cmd)
-        _jobs[job_id]["lines"].append(f"[CMD] {' '.join(cmd)}")
+        job = _jobs[job_id]
+        job["lines"].append(f"[CMD] {' '.join(cmd)}")
         try:
-            proc = subprocess.Popen(
-                ["bash", "-c", shell_cmd],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1, cwd=ROS_WS, env=env,
-            )
-            _NOISE = ("TF_OLD_DATA", "RTPS_TRANSPORT_SHM", "Possible reasons", "ros.org/tf")
-            for line in proc.stdout:
-                l = line.rstrip()
-                if any(n in l for n in _NOISE):
-                    continue
-                _jobs[job_id]["lines"].append(l)
-            proc.wait()
-            _jobs[job_id]["exit_code"] = proc.returncode
-            # load export json
-            ep = Path(export_path)
-            if ep.exists():
-                import json as _json
-                _jobs[job_id]["result"] = _json.loads(ep.read_text())
-                ep.unlink(missing_ok=True)
+            step = _bridge.run_experiment_step(cmd, export_path, line_callback=job["lines"].append)
+            job["result"] = step["result"]
+            job["error"] = step["error"]
+            job["exit_code"] = step["exit_code"]
         except Exception as ex:
-            _jobs[job_id]["error"] = str(ex)
+            job["error"] = str(ex)
         finally:
-            _jobs[job_id]["running"] = False
+            job["running"] = False
 
     threading.Thread(target=_run, daemon=True).start()
     return {"job_id": job_id}
@@ -331,6 +409,249 @@ async def get_job(job_id: str):
         "error": job["error"],
         "exit_code": job["exit_code"],
     }
+
+
+_campaign_jobs: dict = {}  # run_id → {running, steps: [...], summary, analysis_log, error}
+
+
+def _campaign_steps(cfg: dict) -> list[tuple[str, dict]]:
+    """1 gravação baseline + N reproduções, na mesma convenção de labels
+    (baseline, replay_01, ...) que analyze_runs.py/Analyst já esperam."""
+    steps = [("baseline", {**cfg, "command": "record"})]
+    for i in range(1, int(cfg.get("repetitions", 3)) + 1):
+        steps.append((f"replay_{i:02d}", {**cfg, "command": "replay"}))
+    return steps
+
+
+def _run_campaign(run_id: str, cfg: dict) -> None:
+    job = _campaign_jobs[run_id]
+    bag_paths: list[str] = []
+    labels: list[str] = []
+
+    for label, step_cfg in _campaign_steps(cfg):
+        step = {"label": label, "lines": [], "result": None, "error": None, "exit_code": None}
+        job["steps"].append(step)
+        try:
+            cmd = _build_cmd(step_cfg)
+        except Exception as e:
+            step["error"] = str(e)
+            job["error"] = f"{label}: {e}"
+            job["running"] = False
+            return
+        export_path = str(Path(ROS_WS) / f"_campaign_{run_id}_{label}.json")
+        cmd += ["--export", export_path]
+        step["lines"].append(f"[CMD] {' '.join(cmd)}")
+        outcome = _bridge.run_experiment_step(cmd, export_path, line_callback=step["lines"].append)
+        step["result"] = outcome["result"]
+        step["error"] = outcome["error"]
+        step["exit_code"] = outcome["exit_code"]
+        if outcome["error"] or outcome["exit_code"] not in (0, None):
+            job["error"] = f"{label} falhou (exit={outcome['exit_code']}): {outcome['error'] or 'ver lines do passo'}"
+            job["running"] = False
+            return
+        bag_path = (outcome["result"] or {}).get("rosbag_path")
+        if not bag_path:
+            job["error"] = f"{label}: rosbag_path ausente no export (coleta desligada nesse passo?)"
+            job["running"] = False
+            return
+        bag_paths.append(bag_path)
+        labels.append(label)
+
+    out_dir = str(Path(ROS_WS) / "runs" / run_id / "analysis")
+    ok, out = _bridge.analyze_bags(bag_paths, labels, out_dir)
+    job["analysis_log"] = out
+    if not ok:
+        job["error"] = f"analyze_runs.py falhou: {out[-800:]}"
+        job["running"] = False
+        return
+
+    summary_path = Path(out_dir) / "summary.json"
+    if summary_path.exists():
+        job["summary"] = json.loads(summary_path.read_text())
+        job["run_id"] = run_id
+    else:
+        job["error"] = "analyze_runs.py terminou mas summary.json não foi encontrado"
+    job["running"] = False
+
+
+@app.post("/api/run_campaign")
+async def run_campaign(cfg: RunCampaignRequest):
+    """Fecha o loop planner→campanha→análise: grava 1 baseline + N reproduções
+    da mesma rota, roda analyze_runs.py sobre os bags resultantes, e deixa o
+    summary.json em fleet_ws/runs/<run_id>/analysis/ — o mesmo formato que
+    Analyst.analyze_experiment/compare_runs já leem. Assíncrono como
+    /api/run_config: devolve run_id, consulte com /api/campaign_job/{run_id}."""
+    cfg_data = _model_dump(cfg)
+    if cfg_data["repetitions"] < 1:
+        return JSONResponse({"success": False, "message": "repetitions deve ser >= 1"}, status_code=400)
+    run_id = cfg_data.get("run_id") or f"{cfg_data['route']}_{uuid.uuid4().hex[:8]}"
+    if run_id in _campaign_jobs and _campaign_jobs[run_id]["running"]:
+        return JSONResponse({"success": False, "message": f"Campanha '{run_id}' já em execução"}, status_code=409)
+
+    _campaign_jobs[run_id] = {"running": True, "steps": [], "summary": None, "analysis_log": None, "error": None}
+    threading.Thread(target=_run_campaign, args=(run_id, cfg_data), daemon=True).start()
+    return {"run_id": run_id}
+
+
+@app.get("/api/campaign_job/{run_id}")
+async def get_campaign_job(run_id: str):
+    job = _campaign_jobs.get(run_id)
+    if not job:
+        return JSONResponse({"error": "campaign not found"}, status_code=404)
+    return job
+
+
+# ── Simulação (Terminais 1+2 do README, lançados pela UI) ──────────────────
+#
+# Recurso singleton (só 1 simulação por vez nesta v1) — diferente dos jobs
+# acima, que rodam até terminar; aqui o processo fica de pé indefinidamente
+# até /api/simulation/stop. `preexec_fn=os.setsid` é o que permite matar a
+# árvore de processos inteira depois (gz sim + todos os nós do Nav2/SLAM) —
+# sem isso, `pkill -f` sozinho deixou processos órfãos repetidas vezes ao
+# testar isso manualmente nesta sessão.
+_SIM_WORLDS = ["warehouse", "depot"]
+_sim_state: dict = {
+    "running": False, "ready": False, "mode": None, "world": None,
+    "robots": [], "lines": [], "error": None,
+}
+_sim_procs: list[tuple[str, subprocess.Popen]] = []
+_sim_lock = threading.Lock()
+_sim_nav_ready_count = 0
+_sim_fleet_ready = False
+
+
+def _read_configured_robots() -> list[str]:
+    """Robôs declarados em roles.yaml (fonte de verdade de quem existe,
+    diferente de /api/list_robots, que exige fleet_orchestrator já rodando)."""
+    path = Path(ROS_WS) / "src" / "fleet_orchestrator" / "config" / "roles.yaml"
+    try:
+        data = yaml.safe_load(path.read_text()) or {}
+        return list((data.get("roles") or {}).keys())
+    except Exception:
+        return []
+
+
+def _sim_append_line(tag: str, line: str) -> None:
+    with _sim_lock:
+        _sim_state["lines"].append(f"[{tag}] {line}")
+        if len(_sim_state["lines"]) > 500:
+            del _sim_state["lines"][: len(_sim_state["lines"]) - 500]
+
+
+def _sim_reader_thread(tag: str, proc: subprocess.Popen, expected_nav_ready: int) -> None:
+    global _sim_nav_ready_count, _sim_fleet_ready
+    for raw in proc.stdout:
+        line = raw.rstrip()
+        if not line:
+            continue
+        _sim_append_line(tag, line)
+        with _sim_lock:
+            if "Managed nodes are active" in line:
+                _sim_nav_ready_count += 1
+            if "fleet_orchestrator ready" in line:
+                _sim_fleet_ready = True
+            if "Aborting bringup" in line or "Failed to bring up all requested nodes" in line:
+                _sim_state["error"] = line
+            if _sim_nav_ready_count >= expected_nav_ready and _sim_fleet_ready:
+                _sim_state["ready"] = True
+
+
+def _build_sim_commands(mode: str, world: str, robots: list[str]) -> list[tuple[str, list[str], dict]]:
+    """[(tag, cmd, extra_env), ...] — mesmos dois launches do README
+    (Terminal 1 + Terminal 2), montados programaticamente."""
+    env_extra: dict = {}
+    if mode == "single":
+        # nav2_minimal_tb4_sim usa PythonExpression (eval() de verdade) pra
+        # decidir gzclient — precisa ser "True" com maiúscula (Python), não
+        # "true": com minúscula dá `NameError: name 'true' is not defined`.
+        # turtlebot4_multi_sim.launch.py não tem esse problema (usa outra
+        # condição, tolerante a minúscula) — assimetria real do vendor, não
+        # inconsistência nossa.
+        sim_cmd = ["ros2", "launch", "fleet_orchestrator", "turtlebot4_sim.launch.py",
+                   f"world:={world}", "headless:=True"]
+        fleet_cmd = ["ros2", "launch", "fleet_orchestrator", "fleet.launch.py",
+                     "single_robot_sim:=true"]
+    else:
+        env_extra["FLEET_ROBOTS"] = ",".join(robots)
+        sim_cmd = ["ros2", "launch", "fleet_orchestrator", "turtlebot4_multi_sim.launch.py",
+                   f"world:={world}", "headless:=true"]
+        fleet_cmd = ["ros2", "launch", "fleet_orchestrator", "fleet.launch.py"]
+    return [("sim", sim_cmd, env_extra), ("fleet", fleet_cmd, env_extra)]
+
+
+def _start_simulation(mode: str, world: str, robots: list[str]) -> None:
+    global _sim_nav_ready_count, _sim_fleet_ready
+    _sim_nav_ready_count = 0
+    _sim_fleet_ready = False
+    expected_nav_ready = len(robots) if mode == "multi" else 1
+    for tag, cmd, env_extra in _build_sim_commands(mode, world, robots):
+        env = {**_bridge.ros_env(), "PYTHONUNBUFFERED": "1", **env_extra}
+        shell_cmd = _bridge.ros_setup_prefix() + " ".join(shlex.quote(c) for c in cmd)
+        proc = subprocess.Popen(
+            ["bash", "-c", shell_cmd],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, bufsize=1, cwd=ROS_WS, env=env,
+            preexec_fn=os.setsid,
+        )
+        _sim_procs.append((tag, proc))
+        threading.Thread(
+            target=_sim_reader_thread, args=(tag, proc, expected_nav_ready), daemon=True,
+        ).start()
+
+
+def _stop_simulation() -> None:
+    for _tag, proc in _sim_procs:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except ProcessLookupError:
+            continue
+    time.sleep(3)
+    for _tag, proc in _sim_procs:
+        if proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    _sim_procs.clear()
+    with _sim_lock:
+        _sim_state.update({
+            "running": False, "ready": False, "mode": None, "world": None,
+            "robots": [], "lines": [], "error": None,
+        })
+
+
+@app.get("/api/simulation/options")
+async def simulation_options():
+    return {"worlds": _SIM_WORLDS, "robots": _read_configured_robots()}
+
+
+@app.get("/api/simulation/status")
+async def simulation_status():
+    with _sim_lock:
+        return dict(_sim_state)
+
+
+@app.post("/api/simulation/start")
+async def simulation_start(cfg: StartSimulationRequest):
+    with _sim_lock:
+        if _sim_state["running"]:
+            return JSONResponse(
+                {"success": False, "message": "Já existe uma simulação rodando — pare antes de iniciar outra."},
+                status_code=409,
+            )
+        robots = cfg.robots if cfg.mode == "multi" else []
+        _sim_state.update({
+            "running": True, "ready": False, "mode": cfg.mode, "world": cfg.world,
+            "robots": robots, "lines": [], "error": None,
+        })
+    _start_simulation(cfg.mode, cfg.world, robots)
+    return {"success": True}
+
+
+@app.post("/api/simulation/stop")
+async def simulation_stop():
+    _stop_simulation()
+    return {"success": True}
 
 
 @app.post("/api/save_route_waypoints")
@@ -359,21 +680,25 @@ async def save_route_waypoints(body: SaveRouteWaypointsRequest):
 
 
 @app.get("/api/map")
-async def get_map():
+async def get_map(robot_id: str = ""):
+    rid = robot_id or _STATUS_ROBOT_ID
     with _status_lock:
-        if not _map_meta:
+        meta = _map_metas.get(rid)
+        if not meta:
             return JSONResponse(content={"available": False})
-        return {"available": True, **_map_meta}
+        return {"available": True, "robot_id": rid, **meta}
 
 
 @app.post("/api/save_background_map")
-async def save_background_map():
+async def save_background_map(robot_id: str = ""):
     """Guarda o mapa SLAM actual como fundo persistente em public/slam_map.png + slam_map.json."""
     import base64 as _b64
+    rid = robot_id or _STATUS_ROBOT_ID
     with _status_lock:
-        if not _map_meta or not _map_meta.get("png_b64"):
+        meta = _map_metas.get(rid)
+        if not meta or not meta.get("png_b64"):
             return JSONResponse({"success": False, "message": "Mapa SLAM não disponível ainda."}, status_code=400)
-        meta = dict(_map_meta)
+        meta = dict(meta)
 
     public_dir = Path(WORKSPACE) / "frontend" / "public"
     public_dir.mkdir(parents=True, exist_ok=True)
@@ -453,13 +778,7 @@ async def list_robots():
     ok, out = _run_ros2_service("list_robots", "fleet_msgs/srv/ListRobots", "{}")
     if not ok:
         return JSONResponse(content={"robot_ids": []}, status_code=200)
-    try:
-        import yaml
-        data = yaml.safe_load(out) if out else {}
-        robot_ids = data.get("robot_ids", []) or []
-        return {"robot_ids": robot_ids}
-    except Exception:
-        return {"robot_ids": []}
+    return {"robot_ids": _bridge.extract_list_field(out, "robot_ids")}
 
 
 @app.get("/api/list_routes")
@@ -471,12 +790,7 @@ async def list_routes(robot_id: str = ""):
     )
     if not ok:
         return {"route_names": []}
-    try:
-        import yaml
-        data = yaml.safe_load(out) if out else {}
-        return {"route_names": data.get("route_names", []) or []}
-    except Exception:
-        return {"route_names": []}
+    return {"route_names": _bridge.extract_list_field(out, "route_names")}
 
 
 @app.post("/api/enable_collection")
@@ -520,6 +834,177 @@ async def test_ssh(body: SshTestRequest):
     if not host:
         return JSONResponse({"success": False, "message": "host vazio"}, status_code=400)
     return _bridge.test_ssh(host=host, user=user, port=port)
+
+
+_agent_jobs: dict = {}  # job_id → {running, steps, final_text, error}
+_fleet_jobs: dict = {}  # job_id → {running, robots: {robot_id → {running, steps, final_text, error}}}
+_AGENT_RUNS_DIR = Path(ROS_WS) / "agent_runs"  # persistência em disco — ver _save_agent_run
+
+
+def _agent_base_url() -> str:
+    """URL pela qual o Executor do agente chama de volta esta própria API."""
+    return os.environ.get("FLEET_UI_BASE_URL", "http://127.0.0.1:8000")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _save_agent_run(file_stem: str, data: dict) -> None:
+    """Persiste um job de agente (single ou fleet) já concluído em disco, para
+    sobreviver a um restart do backend — _agent_jobs/_fleet_jobs são só memória.
+    Best-effort: uma falha ao salvar não deve derrubar o job em si."""
+    try:
+        _AGENT_RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        (_AGENT_RUNS_DIR / f"{file_stem}.json").write_text(
+            json.dumps(data, ensure_ascii=False, indent=2, default=str)
+        )
+    except Exception as exc:
+        print(f"[fleet_ui] falha ao salvar agent_run {file_stem}: {exc}")
+
+
+def _load_agent_run(file_stem: str) -> dict | None:
+    path = _AGENT_RUNS_DIR / f"{file_stem}.json"
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return None
+
+
+async def _execute_planner(state: dict, instruction: str, model: str, robot_id: str | None = None) -> None:
+    """Roda um Planner até concluir, escrevendo o resultado em `state` (dict de job).
+    `robot_id`, se informado, restringe o Planner a um único robô (ver Planner.robot_id)."""
+    executor = Executor(base_url=_agent_base_url())
+    try:
+        planner = Planner(executor, Analyst(), model=model, robot_id=robot_id)
+        result = await planner.run(instruction)
+        state["steps"] = [
+            {"tool_name": s.tool_name, "tool_input": s.tool_input, "result": s.result}
+            for s in result.steps
+        ]
+        state["final_text"] = result.final_text
+    except Exception as exc:
+        state["error"] = str(exc)
+    finally:
+        state["running"] = False
+        await executor.aclose()
+
+
+@app.post("/api/agent/run")
+async def agent_run(body: AgentRunRequest):
+    """Dispara o Planner de IA numa instrução em linguagem natural.
+    Assíncrono como /api/run_config: devolve job_id, consulte com /api/agent/job/{id}."""
+    instruction = (body.instruction or "").strip()
+    if not instruction:
+        return JSONResponse({"success": False, "message": "instruction vazia"}, status_code=400)
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return JSONResponse({"success": False, "message": "ANTHROPIC_API_KEY não configurada"}, status_code=400)
+
+    job_id = str(uuid.uuid4())[:8]
+    _agent_jobs[job_id] = {
+        "running": True, "steps": [], "final_text": None, "error": None,
+        "instruction": instruction, "model": body.model, "started_at": _now_iso(), "finished_at": None,
+    }
+    # Grava já no início: se o backend/PC fechar no meio, a instrução não se perde.
+    _save_agent_run(f"single_{job_id}", {"kind": "single", "job_id": job_id, **_agent_jobs[job_id]})
+
+    async def _run_and_persist():
+        await _execute_planner(_agent_jobs[job_id], instruction, body.model)
+        _agent_jobs[job_id]["finished_at"] = _now_iso()
+        _save_agent_run(f"single_{job_id}", {"kind": "single", "job_id": job_id, **_agent_jobs[job_id]})
+
+    asyncio.create_task(_run_and_persist())
+    return {"job_id": job_id}
+
+
+@app.get("/api/agent/job/{job_id}")
+async def agent_job(job_id: str):
+    job = _agent_jobs.get(job_id) or _load_agent_run(f"single_{job_id}")
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    return job
+
+
+@app.post("/api/agent/run_fleet")
+async def agent_run_fleet(body: AgentFleetRunRequest):
+    """Dispara um Planner independente por robô, cada um restrito ao seu próprio
+    robot_id, rodando em paralelo. `instructions` mapeia robot_id → instrução.
+    Consulte com /api/agent/fleet_job/{id}."""
+    instructions = {rid: instr.strip() for rid, instr in body.instructions.items() if instr and instr.strip()}
+    if not instructions:
+        return JSONResponse({"success": False, "message": "instructions vazio"}, status_code=400)
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return JSONResponse({"success": False, "message": "ANTHROPIC_API_KEY não configurada"}, status_code=400)
+
+    job_id = str(uuid.uuid4())[:8]
+    robots_state = {
+        rid: {"running": True, "steps": [], "final_text": None, "error": None, "instruction": instr}
+        for rid, instr in instructions.items()
+    }
+    _fleet_jobs[job_id] = {
+        "running": True, "robots": robots_state, "model": body.model,
+        "started_at": _now_iso(), "finished_at": None,
+    }
+    # Grava já no início: se o backend/PC fechar no meio, as instruções não se perdem.
+    _save_agent_run(f"fleet_{job_id}", {"kind": "fleet", "job_id": job_id, **_fleet_jobs[job_id]})
+
+    async def _run_all():
+        await asyncio.gather(*(
+            _execute_planner(robots_state[rid], instr, body.model, robot_id=rid)
+            for rid, instr in instructions.items()
+        ))
+        _fleet_jobs[job_id]["running"] = False
+        _fleet_jobs[job_id]["finished_at"] = _now_iso()
+        _save_agent_run(f"fleet_{job_id}", {"kind": "fleet", "job_id": job_id, **_fleet_jobs[job_id]})
+
+    asyncio.create_task(_run_all())
+    return {"job_id": job_id}
+
+
+@app.get("/api/agent/fleet_job/{job_id}")
+async def agent_fleet_job(job_id: str):
+    job = _fleet_jobs.get(job_id) or _load_agent_run(f"fleet_{job_id}")
+    if not job:
+        return JSONResponse({"error": "job not found"}, status_code=404)
+    return job
+
+
+def _summarize_agent_run(data: dict) -> dict:
+    base = {
+        "kind": data.get("kind"),
+        "job_id": data.get("job_id"),
+        "model": data.get("model"),
+        "started_at": data.get("started_at"),
+        "finished_at": data.get("finished_at"),
+    }
+    if data.get("kind") == "fleet":
+        base["robots"] = {
+            rid: {"instruction": r.get("instruction"), "final_text": r.get("final_text"), "error": r.get("error")}
+            for rid, r in (data.get("robots") or {}).items()
+        }
+    else:
+        base["instruction"] = data.get("instruction")
+        base["final_text"] = data.get("final_text")
+        base["error"] = data.get("error")
+    return base
+
+
+@app.get("/api/agent/history")
+async def agent_history(limit: int = 50):
+    """Lista execuções passadas de agentes (persistidas em disco por _save_agent_run),
+    mais recentes primeiro — sobrevive a um restart do backend."""
+    if not _AGENT_RUNS_DIR.exists():
+        return {"runs": []}
+    files = sorted(_AGENT_RUNS_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    runs = []
+    for f in files[:max(1, limit)]:
+        try:
+            runs.append(_summarize_agent_run(json.loads(f.read_text())))
+        except Exception:
+            continue
+    return {"runs": runs}
 
 
 if __name__ == "__main__":

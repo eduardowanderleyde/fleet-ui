@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import ConfigForm from './components/ConfigForm'
+import AgentFleetPanel from './components/AgentFleetPanel'
+import SimulationPanel from './components/SimulationPanel'
 import {
   discoverRobots as fetchDiscoveredRobots,
   getMap,
@@ -60,7 +62,7 @@ const WAREHOUSE_MAP = {
 const HOUSE_WORLD = { x0: -5.0, y0: -5.0, x1: 7.0, y1: 7.0 }
 
 // ── MapView ───────────────────────────────────────────────────────────────────
-function MapView({ robotPose, waypoints, onAddWaypoint }) {
+function MapView({ robotId, poses, waypoints, onAddWaypoint }) {
   // mantém compatibilidade de estado existente + novos
   const canvasRef    = useRef(null)
   const imgRef       = useRef(null)   // SLAM PNG
@@ -203,14 +205,23 @@ function MapView({ robotPose, waypoints, onAddWaypoint }) {
       ctx.fillText(String(i + 1), c.x, c.y)
     })
 
-    // ── Robô ──────────────────────────────────────────────────────────────────
-    if (robotPose?.valid) {
-      const c = worldToCanvas(robotPose.x, robotPose.y)
-      if (c) {
-        ctx.save()
-        ctx.translate(c.x, c.y)
-        ctx.rotate(-robotPose.yaw)
-        // Anel exterior pulsante
+    // ── Robôs (todos os poses conhecidos; o selecionado no dropdown se
+    //    destaca em verde com anel/seta maior — os demais ficam num tom
+    //    próprio + rótulo com o id, pra dar pra distinguir tb1/tb2/tb3 no
+    //    mesmo mapa) ────────────────────────────────────────────────────
+    const OTHER_ROBOT_COLORS = ['#93c5fd', '#fbbf24', '#f472b6', '#a78bfa', '#5eead4']
+    Object.entries(poses || {}).forEach(([rid, p], i) => {
+      if (!p?.valid) return
+      const c = worldToCanvas(p.x, p.y)
+      if (!c) return
+      const isActive = rid === robotId
+      const color = isActive ? '#6ee7b7' : OTHER_ROBOT_COLORS[i % OTHER_ROBOT_COLORS.length]
+
+      ctx.save()
+      ctx.translate(c.x, c.y)
+      ctx.rotate(-p.yaw)
+      if (isActive) {
+        // Anel exterior pulsante — só no robô selecionado, pra não poluir com vários
         ctx.beginPath()
         ctx.arc(0, 0, 18, 0, Math.PI * 2)
         ctx.fillStyle = 'rgba(110,231,183,0.12)'
@@ -218,28 +229,37 @@ function MapView({ robotPose, waypoints, onAddWaypoint }) {
         ctx.strokeStyle = 'rgba(110,231,183,0.35)'
         ctx.lineWidth = 1.5
         ctx.stroke()
-        // Corpo
-        ctx.shadowColor = '#6ee7b7'
-        ctx.shadowBlur = 14
-        ctx.beginPath()
-        ctx.arc(0, 0, 11, 0, Math.PI * 2)
-        ctx.fillStyle = '#065f46'
-        ctx.fill()
-        ctx.strokeStyle = '#6ee7b7'
-        ctx.lineWidth = 2
-        ctx.stroke()
-        ctx.shadowBlur = 0
-        // Seta de direcção
-        ctx.beginPath()
-        ctx.moveTo(14, 0)
-        ctx.lineTo(-5, -5.5)
-        ctx.lineTo(-5, 5.5)
-        ctx.closePath()
-        ctx.fillStyle = '#6ee7b7'
-        ctx.fill()
-        ctx.restore()
       }
-    }
+      // Corpo
+      const radius = isActive ? 11 : 8
+      ctx.shadowColor = color
+      ctx.shadowBlur = isActive ? 14 : 6
+      ctx.beginPath()
+      ctx.arc(0, 0, radius, 0, Math.PI * 2)
+      ctx.fillStyle = isActive ? '#065f46' : '#111827'
+      ctx.fill()
+      ctx.strokeStyle = color
+      ctx.lineWidth = 2
+      ctx.stroke()
+      ctx.shadowBlur = 0
+      // Seta de direção
+      const tip = isActive ? 14 : 10
+      ctx.beginPath()
+      ctx.moveTo(tip, 0)
+      ctx.lineTo(-tip * 0.36, -5.5)
+      ctx.lineTo(-tip * 0.36, 5.5)
+      ctx.closePath()
+      ctx.fillStyle = color
+      ctx.fill()
+      ctx.restore()
+
+      // Rótulo com o robot_id (sem rotação, sempre legível)
+      ctx.fillStyle = color
+      ctx.font = isActive ? 'bold 11px monospace' : '10px monospace'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'bottom'
+      ctx.fillText(rid, c.x, c.y - radius - 6)
+    })
 
     // ── Barra de escala ───────────────────────────────────────────────────────
     if (mapMeta.current) {
@@ -268,7 +288,7 @@ function MapView({ robotPose, waypoints, onAddWaypoint }) {
       ctx.textBaseline = 'bottom'
       ctx.fillText(`${target < 1 ? target * 100 + 'cm' : target + 'm'}`, bx + barPx / 2, by - 3)
     }
-  }, [robotPose, waypoints, worldToCanvas, activeMap, showFloor, floorOpacity, floorOffset, floorScale, savedMapMeta])
+  }, [poses, robotId, waypoints, worldToCanvas, activeMap, showFloor, floorOpacity, floorOffset, floorScale, savedMapMeta])
 
   // Carrega fundo: prefere slam_map.png (guardado) > warehouse_map.png (pré-construído)
   useEffect(() => {
@@ -295,12 +315,21 @@ function MapView({ robotPose, waypoints, onAddWaypoint }) {
       .catch(() => loadImg(WAREHOUSE_MAP.src, WAREHOUSE_MAP))
   }, [draw])
 
-  // Busca mapa periodicamente
+  // Busca mapa periodicamente (do robô selecionado — cada robô tem seu
+  // próprio SLAM, não um mapa global). Troca de robô limpa o mapa anterior
+  // na hora: cada um roda SLAM independente, então a pose de um nunca faz
+  // sentido sobre o mapa do outro, nem por um instante.
+  useEffect(() => {
+    mapMeta.current = null
+    imgRef.current = null
+    setMapOk(false)
+  }, [robotId])
+
   useEffect(() => {
     let alive = true
     const fetchMap = async () => {
       try {
-        const data = await getMap()
+        const data = await getMap(robotId)
         if (!alive || !data.available) return
         mapMeta.current = {
           resolution: data.resolution,
@@ -326,10 +355,10 @@ function MapView({ robotPose, waypoints, onAddWaypoint }) {
     fetchMap()
     const t = setInterval(fetchMap, 1500)
     return () => { alive = false; clearInterval(t) }
-  }, [draw])
+  }, [draw, robotId])
 
   // Redesenha quando pose ou waypoints mudam
-  useEffect(() => { draw() }, [draw, robotPose, waypoints])
+  useEffect(() => { draw() }, [draw, poses, robotId, waypoints])
 
   // Ajusta escala/pan para caber o mapa activo (SLAM ou warehouse estático)
   const fitMap = useCallback(() => {
@@ -535,6 +564,8 @@ export default function App() {
   const [connStatus, setConnStatus]           = useState('idle')
   const [connMsg, setConnMsg]                 = useState('')
   const [discoverPanel, setDiscoverPanel]     = useState(false)
+  const [agentPanel, setAgentPanel]           = useState(false)
+  const [simPanel, setSimPanel]               = useState(false)
   const [discovering, setDiscovering]         = useState(false)
   const [discovered, setDiscovered]           = useState([])
   const [discoverError, setDiscoverError]     = useState(null)
@@ -546,12 +577,16 @@ export default function App() {
   const outputRef   = useRef(null)
   const panelRef    = useRef(null)
   const discoverRef = useRef(null)
+  const agentRef    = useRef(null)
+  const simRef      = useRef(null)
 
   // Fecha painéis ao clicar fora
   useEffect(() => {
     const h = e => {
       if (panelRef.current && !panelRef.current.contains(e.target))    setConnPanel(false)
       if (discoverRef.current && !discoverRef.current.contains(e.target)) setDiscoverPanel(false)
+      if (agentRef.current && !agentRef.current.contains(e.target))    setAgentPanel(false)
+      if (simRef.current && !simRef.current.contains(e.target))        setSimPanel(false)
     }
     document.addEventListener('mousedown', h)
     return () => document.removeEventListener('mousedown', h)
@@ -654,8 +689,17 @@ export default function App() {
     finally { setResetting(false); setTimeout(() => setResetMsg(null), 6000) }
   }
 
-  const pose   = status.pose || {}
-  const robot  = status.robots?.[0] || {}
+  // Robô cujo mapa/pose/status são exibidos: o selecionado no dropdown
+  // "Robô" (cfg.robot), com fallback pro primeiro robô da frota reportado
+  // por /api/status quando "único"/nenhum estiver selecionado ainda.
+  const effectiveRobotId = (cfg.robot && cfg.robot !== 'default')
+    ? cfg.robot
+    : (status.robots?.[0]?.robot_id || 'tb1')
+  const pose   = status.poses?.[effectiveRobotId] || status.pose || {}
+  // Todas as poses conhecidas (pro MapView desenhar os N robôs ao mesmo
+  // tempo) — cai pra { <robô> : pose } em backends antigos sem status.poses.
+  const allPoses = status.poses || (status.pose ? { [effectiveRobotId]: status.pose } : {})
+  const robot  = status.robots?.find(r => r.robot_id === effectiveRobotId) || status.robots?.[0] || {}
   const nav2Ok = status.nav2_ready === true
   const isConnected = connStatus === 'connected'
 
@@ -702,7 +746,7 @@ export default function App() {
       <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', padding: '0.3rem 1rem', borderBottom: '1px solid #2a3142', flexShrink: 0, position: 'relative' }}>
 
         <div ref={panelRef} style={{ position: 'relative' }}>
-          <button onClick={() => { setConnPanel(v => !v); setDiscoverPanel(false) }}
+          <button onClick={() => { setConnPanel(v => !v); setDiscoverPanel(false); setAgentPanel(false); setSimPanel(false) }}
             style={{ ...btn('#161a22', '#6366f1'), display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <span style={{ width: 10, height: 10, borderRadius: '50%', background: connLight, display: 'inline-block', boxShadow: connStatus === 'connected' ? `0 0 6px ${connLight}` : 'none' }} />
             Conectar robô <span style={{ fontSize: '0.7rem', opacity: 0.7 }}>{connPanel ? '▲' : '▼'}</span>
@@ -742,7 +786,7 @@ export default function App() {
         </div>
 
         <div ref={discoverRef} style={{ position: 'relative' }}>
-          <button onClick={() => { setDiscoverPanel(v => !v); setConnPanel(false) }}
+          <button onClick={() => { setDiscoverPanel(v => !v); setConnPanel(false); setAgentPanel(false); setSimPanel(false) }}
             style={{ ...btn('#161a22', '#fbbf24'), display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             🔍 Procurar <span style={{ fontSize: '0.7rem', opacity: 0.7 }}>{discoverPanel ? '▲' : '▼'}</span>
           </button>
@@ -774,6 +818,22 @@ export default function App() {
               })}
             </div>
           )}
+        </div>
+
+        <div ref={agentRef} style={{ position: 'relative' }}>
+          <button onClick={() => { setAgentPanel(v => !v); setConnPanel(false); setDiscoverPanel(false); setSimPanel(false) }}
+            style={{ ...btn('#161a22', '#a78bfa'), display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            🤖 Agentes IA <span style={{ fontSize: '0.7rem', opacity: 0.7 }}>{agentPanel ? '▲' : '▼'}</span>
+          </button>
+          {agentPanel && <AgentFleetPanel robotIds={['tb1', 'tb2', 'tb3']} />}
+        </div>
+
+        <div ref={simRef} style={{ position: 'relative' }}>
+          <button onClick={() => { setSimPanel(v => !v); setConnPanel(false); setDiscoverPanel(false); setAgentPanel(false) }}
+            style={{ ...btn('#161a22', '#34d399'), display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            ▶ Simulação <span style={{ fontSize: '0.7rem', opacity: 0.7 }}>{simPanel ? '▲' : '▼'}</span>
+          </button>
+          {simPanel && <SimulationPanel />}
         </div>
 
         {isConnected && <span style={{ fontSize: '0.8rem', color: '#6ee7b7', fontFamily: 'monospace' }}>● Conectado — {[...ROBOT_PROFILES, ...extraProfiles].find(p => p.id === selectedProfile)?.label}</span>}
@@ -838,7 +898,8 @@ export default function App() {
         {/* Coluna central: mapa — ocupa todo o espaço disponível */}
         <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
           <MapView
-            robotPose={pose}
+            robotId={effectiveRobotId}
+            poses={allPoses}
             waypoints={cfg.command === 'record' ? cfg.points : []}
             onAddWaypoint={handleMapAddWaypoint}
             onNavigateTo={handleMapNavigateTo}
