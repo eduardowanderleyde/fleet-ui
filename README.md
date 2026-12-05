@@ -3,16 +3,62 @@
 [![CI](https://github.com/eduardowanderleyde/fleet-ui/actions/workflows/ci.yml/badge.svg)](https://github.com/eduardowanderleyde/fleet-ui/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Web interface for operating a TurtleBot4 fleet in simulation. Record navigation routes with full sensor data, replay them, and measure trajectory repeatability.
+**Does the robot drive the same path the same way every time?** Fleet UI answers
+that for ROS 2 / Nav2 robots. Click waypoints on a live SLAM map, record a route,
+replay it N times, and get a repeatability report (pairwise RMSE, 95% CI) built
+from synchronized MCAP sensor bags. On top of it, Claude-based agents can run a
+whole campaign from one instruction in plain language.
 
-> Built on top of this: an **AI agent orchestration layer** (Claude/Anthropic) that
-> can plan and run experiments — move robots, record/replay routes, run full
-> repeatability campaigns, diagnose flagged runs — through natural-language
-> instructions instead of clicking through the UI, including one independently
-> scoped agent per robot in a multi-robot fleet. See
-> [`orquestracion.md`](orquestracion.md) (Portuguese) for the architecture, how
-> it was built, and known limitations — start with its "TL;DR" section at the
-> top for a plain-language overview.
+![Fleet UI: live SLAM map, clickable waypoints and streaming run log](docs/assets/readme/fleet-ui.jpg)
+
+## Highlights
+
+- **Record → replay → report in one place.** What usually takes launch scripts,
+  per-topic QoS tuning and one-off analysis code is a button in the web UI or a
+  single CLI command (`experiment_repeatability.py replay --repeat 5`).
+- **AI agents that run experiments, not just chat.** A Planner (Claude tool
+  calling) drives an Executor that can only reach Fleet UI's HTTP API, plus an
+  Analyst that reads the results and suggests why a run went wrong
+  (`diagnose_experiment`). Each agent is scoped to one robot, so it cannot
+  command another robot, publish raw `cmd_vel` or touch ROS directly.
+  Details in [`orquestracion.md`](orquestracion.md) (Portuguese).
+- **Multi-robot simulation.** Namespaced TurtleBot4s in one Gazebo world, each
+  with its own Nav2 + SLAM stack and its own TF buffer in the orchestrator.
+- **Measured, not assumed.** The analysis pipeline was itself checked against
+  real runs, which found and fixed a bug where the RMSE was silently computed
+  from wheel odometry instead of the SLAM pose.
+- **Reproducible setup.** Docker image, pinned backend dependencies, tests in
+  CI, and a CI job that builds the ROS 2 workspace in a clean
+  `osrf/ros:jazzy-desktop` container on every push.
+
+## Results
+
+Trajectories from a baseline recording and its replays (TurtleBot4, Nav2 MPPI,
+Gazebo Harmonic `warehouse` world):
+
+![Overlay of baseline and replay trajectories](docs/assets/readme/trajectory-overlay.png)
+
+Latest validated campaign (4 waypoints, ~2 m, 1 baseline + 3 replays, SLAM pose
+as ground truth; full write-up in [`orquestracion.md`](orquestracion.md)):
+
+| Comparison | RMSE |
+|---|---|
+| Replay vs. replay | **~2 cm** |
+| Baseline vs. each replay | ~14 cm |
+
+The gap between the two rows is a finding, not noise: recording sends one Nav2
+goal per waypoint, while replay sends the whole route as one continuous
+navigation. So **replay vs. replay is the repeatability metric**, and the
+report computes it as a pairwise RMSE matrix. Long sessions without
+re-localization also showed SLAM drift accumulating from one replay to the
+next, which is why AMCL with a saved map is recommended for long campaigns.
+
+## Stack
+
+ROS 2 Jazzy · Nav2 · SLAM Toolbox · Gazebo Harmonic · Python (rclpy, FastAPI) ·
+React + Vite · MCAP · Anthropic Claude API · Docker · GitHub Actions
+
+Fleet UI was developed as research at the Centro de Informática, UFPE.
 
 ## Architecture
 
@@ -104,7 +150,7 @@ sudo apt install nodejs npm
 > Use a plain path like `~/fleet-ui`.
 
 ```bash
-git clone <repo-url> ~/fleet-ui
+git clone https://github.com/eduardowanderleyde/fleet-ui.git ~/fleet-ui
 ```
 
 ### Build ROS 2 packages
