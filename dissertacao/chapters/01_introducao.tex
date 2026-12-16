@@ -1,10 +1,6 @@
 \chapter{Introdução}
 \label{chap:introducao}
 
-\epigraph{\itshape ``A ciência avança um funeral de cada vez --- não porque os cientistas
-mudam de ideia, mas porque as práticas experimentais que permitiam verificar isso
-finalmente chegam ao alcance de todos.''}{\normalfont --- adaptado de Max Planck}
-
 \section{Contexto e Motivação}
 \label{sec:motivacao}
 
@@ -63,11 +59,11 @@ acumulação de resultados não reprodutíveis na literatura não é apenas um p
 acadêmico: é um obstáculo para a transferência de tecnologia para aplicações
 industriais que dependem de garantias comportamentais precisas \cite{bonsignorio2015}.
 
-\section{O Problema Central: Crise de Orquestração Experimental}
+\section{O Problema Central: Orquestração Experimental}
 \label{sec:problema}
 
 Esta dissertação identifica e nomeia um problema específico que perpassa a robótica
-experimental contemporânea: a \textbf{crise de orquestração experimental}. Trata-se
+experimental contemporânea: o \textbf{problema de orquestração experimental}. Trata-se
 da dificuldade estrutural em coordenar, de forma automática e repetível, as múltiplas
 camadas de um experimento de navegação autônoma: inicialização do ambiente de
 simulação, ativação da pilha de navegação com tempo de espera correto, definição e
@@ -98,7 +94,7 @@ reprodutibilidade de resultados experimentais em robótica de forma ampla;
 \citeonline{bonsignorio2015} discute a ausência de métricas e protocolos de
 benchmarking padronizados; e \citeonline{albonico2023} caracteriza o
 conhecimento tácito de engenharia que não chega a ser documentado. O que esta
-dissertação propõe nomear como \textbf{crise de orquestração experimental} não é,
+dissertação propõe nomear como \textbf{problema de orquestração experimental} não é,
 portanto, um sinônimo para "falta de reprodutibilidade" em geral, já nomeada por
 esses trabalhos. É algo mais específico: o problema de \emph{coordenação
 multi-camada} entre mecanismos de execução que operam em paralelo, com
@@ -160,7 +156,7 @@ identificadas na seção de trabalhos futuros.
 
 O objetivo geral desta dissertação é projetar e implementar um framework
 open-source de orquestração de experimentos de repetibilidade de navegação
-autônoma para frotas de robôs móveis em ROS~2, avaliando empiricamente sua
+autônoma para um ou mais robôs móveis em ROS~2, avaliando empiricamente sua
 capacidade de produzir execuções repetíveis.
 
 Os objetivos específicos são:
@@ -200,19 +196,16 @@ Avaliação e Resultados (Capítulos~\ref{chap:avaliacao} e~\ref{chap:resultados
 
 \begin{description}
     \item[PP1: Automação de protocolo.] É possível automatizar integralmente
-    o protocolo de gravação--reprodução de rotas em uma frota heterogênea de
+    o protocolo de gravação--reprodução de rotas para um ou mais
     robôs ROS~2, sem intervenção manual entre fases, preservando a semântica
     de papéis experimentais (MUUT/FUUT/SU)?
     \textbf{H1}: um conjunto reduzido de serviços ROS~2 de alto nível
     (Seção~\ref{sec:orquestrador}), combinado a um script orquestrador de
     linha de comando, é suficiente para expressar, sem código adicional por
-    experimento, a classe de protocolos de record--replay efetivamente
-    testados nesta dissertação, isto é, protocolos construídos pela
-    composição dos serviços \texttt{go\_\allowbreak to\_\allowbreak point} e
-    \texttt{play\_\allowbreak route} observados neste trabalho. A generalização dessa suficiência para
-    \emph{qualquer} protocolo de record--replay, sobre outras rotas, robôs
-    ou plataformas, não foi testada e é tratada como conjectura a explorar
-    em trabalhos futuros (Seção~\ref{sec:futuros}).
+    experimento, os protocolos de record--replay testados nesta dissertação
+    (composições de \texttt{go\_\allowbreak to\_\allowbreak point} e
+    \texttt{play\_\allowbreak route}); a generalização para outros protocolos
+    fica como trabalho futuro (Seção~\ref{sec:futuros}).
 
     \item[PP2: Repetibilidade mensurável.] Qual é o grau de repetibilidade
     espacial (RMSE) e temporal (CV$_t$) de execuções de replay sucessivas sobre
@@ -266,30 +259,21 @@ As contribuições desta dissertação podem ser organizadas em três dimensões
 \subsection{Contribuições de Engenharia}
 
 \begin{itemize}
-    \item Implementação de \textbf{buffers TF por robô} para suporte a SLAM multi-robô
-    em ROS~2, resolvendo o problema de namespace de tópicos \texttt{/\allowbreak tf} em frotas.
-
-    \item Integração de \textbf{executor multithreaded} no orquestrador para evitar
-    deadlocks entre callbacks de serviço e discovery de action servers.
-
-    \item Desenvolvimento de \textbf{perfis de QoS diferenciados} no coletor de dados,
-    garantindo que tópicos BEST\_EFFORT (sensores) e RELIABLE/TRANSIENT\_LOCAL
-    (localização) sejam corretamente subscritos.
-
-    \item Patch em tempo de launch do \textbf{Nav2 YAML} para ajuste de parâmetros
-    de tipo de \texttt{cmd\_\allowbreak vel}, resolvendo incompatibilidade entre versões de
-    simulação e navegação.
+    \item Um orquestrador e um coletor de dados em ROS~2 que resolvem, de forma
+    reutilizável, problemas de integração que cada equipe costuma resolver
+    manualmente: buffers TF por robô para \textit{namespaces} em frota, executor
+    \textit{multithreaded} contra \textit{deadlocks} entre serviços e
+    \textit{action servers}, perfis de QoS por tópico na coleta e ajuste dos
+    parâmetros do Nav2 em tempo de \textit{launch} (Capítulo~\ref{chap:implementacao}).
 
     \item Backend REST em FastAPI que expõe serviços ROS~2 sem dependência de
     ROSBridge \cite{toris2015}, reduzindo a configuração necessária para novos usuários.
 
-    \item Extensão de qualidade de engenharia construída após a
-    campanha de avaliação quantitativa reportada nos Capítulos~\ref{chap:avaliacao}
-    e~\ref{chap:resultados}: uma suíte de integração contínua que valida
-    compilação, xacro/URDF e \textit{launch files} a cada alteração. Não foi
-    exercitada pela campanha quantitativa principal nem pelas hipóteses de
-    pesquisa (Seção~\ref{sec:perguntas_pesquisa}); é reportada como
-    contribuição de engenharia adicional.
+    \item Empacotamento em contêineres com imagens para ROS~2 Jazzy (simulação) e
+    Humble (robô físico), descoberta DDS \textit{unicast} gerada automaticamente
+    e suíte de integração contínua (compilação, xacro/URDF e \textit{launch
+    files}), que permitiram levar o mesmo sistema da simulação ao TurtleBot4
+    real (Seção~\ref{sec:arq_intuitiva}).
 \end{itemize}
 
 \subsection{Contribuições Científicas}

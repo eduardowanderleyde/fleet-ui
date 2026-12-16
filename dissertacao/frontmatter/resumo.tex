@@ -10,7 +10,8 @@ Esta dissertação apresenta um framework que torna essas etapas explícitas, au
 e transferíveis.
 
 O sistema proposto --- denominado \textit{Fleet UI} --- orquestra experimentos de navegação
-autônoma com um ou mais robôs móveis operando sob ROS~2 Jazzy e a pilha de navegação Nav2.
+autônoma com um ou mais robôs móveis operando sob ROS~2 (Jazzy na simulação e Humble no
+robô físico) e a pilha de navegação Nav2.
 Uma arquitetura baseada em papéis separa as unidades em \textit{MUUT} (Mobile Unit Under
 Test), responsável pela execução e gravação das rotas, e \textit{FUUT} (Fixed Unit Under
 Test), que observa o cenário de uma posição fixa.
@@ -35,8 +36,8 @@ com frota simultânea não foi conduzida nesta dissertação. Uma interface web 
 FastAPI permite que pesquisadores definam experimentos, monitorem o estado dos sensores
 e visualizem trajetórias sobre o mapa SLAM sem exposição direta à linha de comando do
 ROS~2. Num estudo de caso, o framework reproduziu em simulação um teste de
-conectividade BLE da UFPE e sua tabela de resultados; o uso com o TurtleBot4 real lá
-é a etapa final.
+conectividade BLE da UFPE e sua tabela de resultados, e o mesmo sistema está em
+integração com o TurtleBot4 físico do laboratório.
 
 \vspace{0.5cm}
 \noindent\textbf{Palavras-chave}: navegação autônoma; repetibilidade de trajetórias;

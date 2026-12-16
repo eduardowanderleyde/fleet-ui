@@ -229,7 +229,7 @@ adicional e 15 relatam falta de generalização de seus próprios resultados. Os
 autores apontam ainda que o ROS~2 permanece pouco explorado tanto na pesquisa
 (apenas 8 dos 63 estudos) quanto na adoção industrial, que segue limitada apesar
 do fim do suporte de longo prazo ao ROS~1 previsto para 2025. Esse mapeamento
-fundamenta diretamente o problema central desta dissertação: a crise de
+fundamenta diretamente o problema central desta dissertação: o problema de
 orquestração experimental (Seção~\ref{sec:problema}) é, na taxonomia de
 \citeauthor{albonico2023}, um sintoma da ausência de infraestrutura de teste,
 validação e reprodutibilidade madura para sistemas ROS.
@@ -320,7 +320,7 @@ dela por serem trabalhos de metodologia, não sistemas comparáveis nesses eixos
 \caption{Comparação do framework proposto com trabalhos relacionados}
 \label{tab:comparacao_relacionados}
 \footnotesize
-\begin{tabularx}{\textwidth}{lXccccc}
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}Xccccc}
 \toprule
 \textbf{Trabalho} & \textbf{Foco principal} & \rotatebox{90}{\textbf{Record-Replay}} & \rotatebox{90}{\textbf{Multi-robô}} & \rotatebox{90}{\textbf{Web UI}} & \rotatebox{90}{\textbf{Métricas RMSE}} & \rotatebox{90}{\textbf{Open-source}} \\
 \midrule
@@ -329,6 +329,10 @@ dela por serem trabalhos de metodologia, não sistemas comparáveis nesses eixos
 \citeonline{macenski2022ros2}      & Plataforma ROS~2          & $\times$ & Parcial  & $\times$ & $\times$ & \checkmark \\
 \citeonline{hamer2025}             & Avaliação de SLAM         & Parcial  & $\times$ & $\times$ & \checkmark & $\times$ \\
 \citeonline{maset2022}       & Repetibilidade 3D         & \checkmark & $\times$ & $\times$ & \checkmark & $\times$ \\
+\citeonline{openrmf}               & Gerência de frotas        & $\times$ & \checkmark & \checkmark & $\times$ & \checkmark \\
+\citeonline{kastner2023arena}      & Benchmark de navegação    & $\times$ & \checkmark & $\times$ & Parcial  & \checkmark \\
+\citeonline{perille2020barn}       & Ambientes de benchmark    & $\times$ & $\times$ & $\times$ & $\times$ & \checkmark \\
+\citeonline{wen2021mrpb}           & Benchmark de planejadores & $\times$ & $\times$ & $\times$ & $\times$ & \checkmark \\
 \textbf{Esta dissertação}     & Framework experimental    & \checkmark & Parcial\footnotemark & \checkmark & \checkmark & \checkmark \\
 \bottomrule
 \end{tabularx}
@@ -340,23 +344,25 @@ reportada nesta dissertação foi conduzida com uma única unidade móvel; a
 operação multi-robô foi exercitada apenas em testes funcionais
 exploratórios, não na campanha controlada (Seção~\ref{sec:limitacoes}).}
 
-Os padrões revelados pela tabela reforçam o posicionamento desta dissertação
-mais do que qualquer linha isolada: cada eixo de comparação é coberto apenas
-por um subconjunto diferente de trabalhos, e nenhum deles cobre mais de dois
-eixos simultaneamente. O trabalho mais próximo no eixo record--replay e
-métricas RMSE é \citeonline{maset2022}, mas restrito a mapeamento 3D com
-hardware dedicado (scanner laser e IMU), sem suporte a múltiplos robôs, sem
-interface de operação e sem publicação de código. No eixo multi-robô, o
-``Parcial'' de \citeonline{macenski2022ros2} vem de estudos de caso reais de
-frotas industriais (OTTO Motors) documentados qualitativamente, não de um
-framework que implemente ou avalie repetibilidade entre robôs. \citeonline{hamer2025}
-é o quase-concorrente mais próximo em metodologia de avaliação dentro do
-ecossistema ROS, com múltiplas execuções do mesmo cenário e análise de
-variabilidade, mas aplicada a um único robô alternando entre algoritmos de
-SLAM, sem protocolo formal de record--replay nem interface web. Essa
-dispersão é o retrato concreto da lacuna discutida a seguir: a combinação
-específica de record--replay, suporte a papéis em frota e interface web sem
-ROSBridge não aparece simultaneamente em nenhum dos trabalhos revisados.
+A tabela mostra dois grupos de trabalhos que cobrem partes diferentes do
+problema. O primeiro é o de \textbf{operação de frotas}: o Open-RMF
+\cite{openrmf} coordena frotas heterogêneas e oferece interface web
+(\textit{rmf-web}), sendo o sistema mais próximo do Fleet UI em operação, mas
+não tem protocolo de record--replay nem mede a repetibilidade das trajetórias.
+O segundo é o de \textbf{benchmarks de navegação}: Arena-Rosnav~2.0
+\cite{kastner2023arena}, BARN \cite{perille2020barn} e MRPB
+\cite{wen2021mrpb} comparam planejadores em cenários padronizados, com métricas
+de sucesso, tempo, segurança e suavidade. O Arena-Rosnav~2.0 discute a
+variância entre execuções como indicador de reprodutibilidade, mas não a
+oferece como métrica (por isso ``Parcial''), e nenhum dos três repete a mesma
+rota gravada para medir o quanto o robô se desvia dela. O trabalho mais
+próximo no eixo record--replay e métricas RMSE é \citeonline{maset2022},
+restrito a mapeamento 3D com hardware dedicado e sem publicação de código, e
+\citeonline{hamer2025} avalia a variabilidade de algoritmos de SLAM em um
+único robô, sem protocolo formal de record--replay. O Fleet UI ocupa o espaço
+entre esses grupos: usa uma interface de operação como a dos gerenciadores de
+frota para conduzir experimentos de \emph{repetibilidade} da mesma rota, que
+os benchmarks de navegação não medem.
 
 \section{Lacuna Identificada}
 \label{sec:rel_lacuna}

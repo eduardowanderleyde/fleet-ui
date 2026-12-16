@@ -67,6 +67,148 @@ da Figura~\ref{fig:arquitetura}, ainda que, como a Seção~\ref{sec:arq_conclusa
 reconhece, várias decisões dentro de cada camada tenham sido motivadas por
 problemas concretos surgidos ao longo do desenvolvimento.
 
+\section{Visão Geral Intuitiva: Como o Fleet UI Chega ao Robô}
+\label{sec:arq_intuitiva}
+
+Antes de detalhar cada camada, esta seção descreve em termos intuitivos como o
+Fleet UI é empacotado, iniciado e posto em comunicação com o robô. O objetivo é
+que um leitor sem experiência em ROS~2 ou em contêineres compreenda o caminho
+completo entre o comando digitado pelo operador e a primeira mensagem trocada
+com o TurtleBot4. Os detalhes técnicos de cada escolha são retomados no
+Capítulo~\ref{chap:implementacao} e os problemas de campo que as motivaram, na
+Tabela~\ref{tab:ufpe_campo_problemas}.
+
+\subsection{Quatro peças em contêineres}
+
+O sistema em execução é formado por quatro processos cooperantes: (i)~a
+\textbf{navegação} (mapa, localização AMCL e Nav2, ou o Gazebo, na simulação);
+(ii)~o \textbf{orquestrador}, que coordena gravação e reprodução de missões;
+(iii)~o \textbf{backend}, servidor REST que traduz pedidos da interface em
+chamadas ROS~2; e (iv)~o \textbf{frontend}, a interface aberta no navegador.
+
+Cada peça executa dentro de um \textit{contêiner} Docker, que pode ser
+entendido como uma caixa fechada contendo o sistema operacional, o ROS~2 e
+todas as dependências já instaladas. Com isso, o mesmo ambiente é reproduzido
+de forma idêntica no computador do laboratório, no notebook do pesquisador ou
+em um servidor remoto. Existem duas caixas: uma imagem em ROS~2 Jazzy, usada na
+simulação, e uma imagem em ROS~2 Humble, usada com o robô físico, pois o
+TurtleBot4 do CIn executa Humble e as duas versões não interoperam de forma
+confiável pela camada de comunicação.
+
+\subsection{Configuração em camadas sobrepostas}
+
+A forma de iniciar as quatro peças é descrita em arquivos do Docker Compose.
+Em vez de manter um arquivo completo para cada cenário, o Fleet UI adota
+camadas sobrepostas: um arquivo-base descreve a simulação e cada camada
+adicional altera apenas o necessário. A Tabela~\ref{tab:arq_camadas_compose}
+resume o papel de cada camada no modo robô real.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Camadas de configuração combinadas no modo robô real.}
+\label{tab:arq_camadas_compose}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{4.3cm} >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Camada} & \textbf{O que acrescenta ou altera} \\
+\midrule
+Base\newline{\footnotesize\texttt{docker-compose.yml}} & As quatro peças, a rede do hospedeiro
+(\texttt{network\_mode: host}) e as pastas onde rotas e coletas são salvas
+fora do contêiner. \\
+Robô\newline{\footnotesize\texttt{docker-compose.robot.yml}} & Troca o Gazebo por mapa, AMCL e Nav2
+contra o robô; adota o Cyclone~DDS; define o mapa \texttt{hall\_cin\_v4}, a pose
+inicial e o domínio~0; gera automaticamente a configuração de rede
+(Seção~\ref{sec:arq_intuitiva_rede}). \\
+Humble\newline{\footnotesize\texttt{docker-compose.humble.yml}} & Substitui a imagem Jazzy pela
+imagem \texttt{fleet-ui:humble}, compatível com o robô. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Para o operador, essa composição é oculta por atalhos do \texttt{Makefile}:
+\texttt{make cin-diag} verifica se o computador enxerga o robô,
+\texttt{make cin-check} confere a saúde dos tópicos sem enviar comandos e
+\texttt{make cin-up} inicia o sistema e disponibiliza a interface. Os
+parâmetros do laboratório (endereço \texttt{192.168.50.11} e
+\textit{namespace} \texttt{/tb1}) já vêm preenchidos. Além disso, o código do
+backend, dos scripts e da interface é montado a partir da pasta do
+repositório, de modo que uma correção chega ao laboratório com um simples
+\texttt{git pull}, sem reconstruir a imagem --- requisito importante, já que a
+rede do robô não tem acesso à internet.
+
+\subsection{Comunicação com o robô}
+\label{sec:arq_intuitiva_rede}
+
+No ROS~2, os programas se encontram por meio do DDS, cuja descoberta padrão
+funciona como um anúncio feito para toda a sala: cada participante envia, por
+\textit{multicast}, uma mensagem dizendo que existe, e os demais passam a
+conversar com ele. Programas em \textit{domínios} diferentes não se enxergam,
+como rádios sintonizados em canais distintos; o Fleet UI usa o domínio~42 para
+a simulação e o domínio~0 para o robô físico, o que impede que um teste
+simulado comande o robô real por engano.
+
+A integração em campo revelou três obstáculos, resumidos na
+Tabela~\ref{tab:arq_problemas_rede}.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Obstáculos de comunicação encontrados em campo e solução adotada.}
+\label{tab:arq_problemas_rede}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Obstáculo} & \textbf{Solução} \\
+\midrule
+A rede Wi-Fi do laboratório não entregava o anúncio por \textit{multicast}:
+o computador não descobria o robô, embora o \texttt{ping} funcionasse. &
+Descoberta \textit{unicast}: cada lado recebe o endereço do outro e o contata
+diretamente. \\
+As mensagens de descoberta ($\approx$8\,KiB) excediam o tamanho máximo de um
+pacote na rede (MTU de 1500 bytes) e eram fragmentadas; a perda de um único
+fragmento descartava a mensagem inteira. & Limite de 1400 bytes por mensagem,
+de modo que o próprio DDS divide e retransmite os dados sem depender da
+fragmentação IP. \\
+Relógios do computador e do robô divergentes faziam a localização descartar
+dados considerados antigos. & Sincronização do relógio do robô com o do
+computador antes de cada sessão. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+As duas primeiras soluções são aplicadas automaticamente: ao iniciar, o
+contêiner descobre o endereço do computador na rota até o robô e gera o
+arquivo de configuração do Cyclone~DDS mostrado na
+Listagem~\ref{lst:arq_xml_unicast}, cujas linhas correspondem diretamente aos
+obstáculos da Tabela~\ref{tab:arq_problemas_rede}. O lado do robô é
+configurado manualmente, incluindo o endereço do computador na lista de pares
+do arquivo \texttt{cyclonedds\_rpi.xml}.
+
+\begin{lstlisting}[style=pycode, language=, float=tbp, caption={Configuração do Cyclone~DDS gerada pelo Fleet UI para o laboratório (formatada; comentários adicionados para leitura).}, label={lst:arq_xml_unicast}]
+<CycloneDDS><Domain>
+  <General>
+    <Interfaces>
+      <NetworkInterface address="192.168.50.103"/> <!-- este computador -->
+    </Interfaces>
+    <DontRoute>true</DontRoute>             <!-- falar direto, sem roteador -->
+    <MaxMessageSize>1400B</MaxMessageSize>  <!-- mensagens menores que o MTU -->
+    <FragmentSize>1300B</FragmentSize>
+  </General>
+  <Discovery>
+    <Peers>
+      <Peer address="192.168.50.11"/>       <!-- o robo: contato direto -->
+    </Peers>
+    <ParticipantIndex>auto</ParticipantIndex> <!-- uma porta livre por processo -->
+    <MaxAutoParticipantIndex>100</MaxAutoParticipantIndex>
+  </Discovery>
+</Domain></CycloneDDS>
+\end{lstlisting}
+
+Em síntese, os contêineres garantem que o sistema seja o mesmo em qualquer
+máquina, as camadas de configuração adaptam esse sistema ao robô físico sem
+duplicação, os atalhos tornam a operação acessível a pesquisadores não
+especialistas e a configuração de rede gerada automaticamente contorna as
+limitações da Wi-Fi do laboratório.
+
 \section{Papéis Experimentais: MUUT e FUUT}
 \label{sec:papeis}
 
