@@ -556,7 +556,8 @@ O artigo relata seis corridas reais, de 19/05/2026.
     (\texttt{play\_\allowbreak route}), terminando com sucesso após 96,13\,m a
     0,247\,m/s.
     \item \textbf{Análise das autoras incorporada.} Um conversor transforma
-    o bag MCAP do replay no CSV que os scripts de análise delas esperam, e
+    o bag do replay (MCAP no ROS~2 Jazzy ou SQLite3 no Humble) no CSV que os
+    scripts de análise delas esperam, e
     esses scripts passaram a rodar dentro do framework. Recalculada a partir
     dos dados brutos das seis corridas, a Tabela~3 do artigo é reproduzida
     com diferenças de até 0,4\,dBm no RSSI médio, 0,006\,m/s na velocidade
@@ -594,25 +595,97 @@ Heterogênea & 3 & $-$97,11 & $-$96,74 & 0,253 & 0,253 & 41,6 & 41,7 \\
 \end{tabular}
 \end{table}
 
-\subsection{Etapa Final: TurtleBot4 Real na UFPE}
+\subsection{Etapa Final: Integração em Campo no TurtleBot4 Real (UFPE)}
 
-Tudo o que está acima foi verificado em simulação e sobre dados já
-coletados. A etapa que fecha esta dissertação é usar o framework com o
-TurtleBot4 real, no laboratório da UFPE e junto às autoras, para verificar
-se ele funciona bem no experimento delas. Três pontos estão em aberto e só
-podem ser respondidos lá: a instalação via Docker na máquina do laboratório
-(Ubuntu 22.04); a comunicação entre o framework (ROS~2 Jazzy) e o robô
-(ROS~2 Humble); e a leitura BLE a bordo do robô real, que ainda não está
-integrada. Sobre o segundo ponto, a comparação das definições mostra que as
-\textit{actions} do Nav2 usadas pelo framework mudaram entre as duas versões
-(\texttt{FollowWaypoints} no pedido e no resultado, \texttt{NavigateToPose}
-no resultado), enquanto as mensagens de laser, odometria, TF e velocidade
-são idênticas. Por isso o Nav2 roda no computador, do lado do framework, como
-já fazia o setup das autoras, e o robô só troca sensores e comandos de
-velocidade. Uma checagem só de leitura (\texttt{make robot-check}) confere,
-antes de mover o robô, a descoberta dos nós, os tópicos, a árvore de TF e a
-defasagem de relógio entre robô e computador, problemas já registrados pelas
-autoras. Os resultados desse teste não estão incluídos neste texto.
+Tudo o que está nas seções anteriores foi verificado em simulação e sobre dados
+já coletados. Para fechar o estudo de caso junto às autoras no laboratório do
+CIn-UFPE, iniciou-se a integração com o TurtleBot4 físico (ROS~2 Humble,
+domínio~0, Cyclone~DDS, \textit{namespace} \texttt{/\allowbreak tb1}, rede Wi-Fi
+\texttt{TurtleLab} sem acesso à internet). A hipótese inicial de que o contêiner
+em ROS~2 Jazzy poderia se comunicar diretamente com o robô em Humble trocando
+apenas tópicos de sensores e \texttt{/\allowbreak cmd\_\allowbreak vel} (uma vez
+que as \textit{actions} \texttt{FollowWaypoints} e \texttt{NavigateToPose}
+mudaram entre versões, enquanto as mensagens de laser, odometria, TF e
+velocidade permaneceram idênticas) não se confirmou na prática, revelando um
+conjunto concreto de achados de engenharia de campo (Tabela~\ref{tab:ufpe_campo_problemas}):
+
+\begin{itemize}
+    \item \textbf{Incompatibilidade de descoberta DDS (Jazzy $\times$ Humble) e
+    \textit{namespace} \texttt{/\allowbreak tb1} (P01, P02, P09).} Em testes no
+    laboratório (10/11/2026), o contêiner Jazzy não descobriu os nós do robô
+    Humble via DDS (\texttt{ros2 topic list} listava apenas
+    \texttt{/\allowbreak parameter\_\allowbreak events} e
+    \texttt{/\allowbreak rosout}), e todos os sensores do robô eram publicados
+    sob prefixo \texttt{/\allowbreak tb1/}. Criou-se uma imagem Docker dedicada
+    em ROS~2 Humble (\texttt{fleet-ui:humble}, alvos
+    \texttt{make robot-*-humble} e atalhos \texttt{make cin-*}), com bloqueio
+    explícito nos alvos Jazzy legados, além de nós
+    \texttt{topic\_\allowbreak tools/\allowbreak relay} em
+    \texttt{turtlebot4\_\allowbreak real.launch.py} para republicar
+    \texttt{/\allowbreak tb1/\allowbreak scan},
+    \texttt{/\allowbreak tb1/\allowbreak odom},
+    \texttt{/\allowbreak tb1/\allowbreak tf},
+    \texttt{/\allowbreak tb1/\allowbreak tf\_\allowbreak static} e
+    \texttt{/\allowbreak cmd\_\allowbreak vel}.
+    \item \textbf{Descoberta unicast bilateral e fragmentação IP sobre Wi-Fi
+    (P10).} Em 19/11/2026, mesmo com Humble nos dois lados, a descoberta SPDP
+    por multicast do Cyclone~DDS não chegou do robô ao computador na Wi-Fi
+    \texttt{TurtleLab}, apesar de \texttt{ping} e \texttt{ros2 multicast}
+    funcionarem nos dois sentidos. Em 01/12/2026, capturas \texttt{tcpdump}
+    evidenciaram ainda datagramas UDP de descoberta ($\approx$8\,KiB)
+    fragmentados em IP sobre o enlace sem fio. Implementou-se geração automática
+    de XML unicast no computador (\texttt{cyclone\_\allowbreak unicast.py} com
+    \texttt{DontRoute true} para os \textit{locators} \texttt{usb0} da base
+    Create~3, \texttt{MaxMessageSize 1400B} e \texttt{FragmentSize 1300B}),
+    procedimento documentado com \textit{backup} para \texttt{<Peers>} no robô e
+    diagnóstico automatizado (\texttt{make robot-dds-diag-humble} com
+    \texttt{nstat IpReasmFails} e trace \texttt{cdds.log}).
+    \item \textbf{Infraestrutura do laboratório, persistência e formato de
+    gravação (P04, P07, P08, P11).} Foram tratados ainda o espaço em disco no
+    PC do laboratório ($\approx$12\,GB para as imagens \texttt{dev} e
+    \texttt{humble}), permissões de diretórios montados pelo Docker (criados
+    previamente com o usuário do \textit{host} no \texttt{Makefile}),
+    sincronização de relógio via SSH e detecção automática de formato
+    (\texttt{mcap} no Jazzy e \texttt{sqlite3} no Humble) no conversor
+    \texttt{bag\_\allowbreak to\_\allowbreak nav\_\allowbreak csv.py}.
+    \item \textbf{Validação integrada da pilha Humble antes da corrida física.}
+    Antes da retomada em hardware, toda a pilha Humble do lado do computador
+    (checagem pré-voo \texttt{robot\_\allowbreak preflight.py},
+    \texttt{map\_\allowbreak server} com \texttt{hall\_\allowbreak cin\_\allowbreak v4},
+    AMCL, Nav2, \texttt{fleet\_\allowbreak orchestrator} e sinal de conexão)
+    foi exercitada ponta a ponta contra o emulador
+    \texttt{fake\_\allowbreak turtlebot4.py} (14/14 verificações pré-voo
+    aprovadas e Nav2 ativo pela interface web), incluindo validação em ambiente
+    Linux virtualizado com rede \textit{bridged} sobre macOS ARM64 (Lima +
+    \texttt{socket\_\allowbreak vmnet}) e reprodução completa da simulação
+    CBSoft em servidor Linux remoto (96,17\,m a 0,249\,m/s, 1.910 linhas de
+    CSV, 2/2 alvos alcançados).
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Problemas registrados nas sessões de integração em campo no CIn-UFPE (10/11 a 01/12/2026) e respectivas mitigações.}
+\label{tab:ufpe_campo_problemas}
+\small\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{ll>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
+\toprule
+\textbf{ID} & \textbf{Origem} & \textbf{Sintoma observado em campo} & \textbf{Mitigação implementada} \\
+\midrule
+P01 & Fleet UI & Contêiner Jazzy não descobria o robô Humble via DDS & Imagem dedicada \texttt{fleet-ui:humble} e alvos \texttt{*-humble} \\
+P02 & Projeto & Tópicos publicados sob \textit{namespace} \texttt{/tb1/} & Suporte a \texttt{ROBOT\_NAMESPACE} e relays \texttt{topic\_tools} \\
+P04/P07 & Fleet UI & Perda de dados/permissão \texttt{root} em volumes Docker & Volumes persistentes e criação prévia de pastas pelo \textit{host} \\
+P08/P11 & Projeto & Disco cheio ($\approx$12\,GB) e relógio do robô atrasado & Limpeza de cache Docker e sincronização de relógio via SSH \\
+P09 & Fleet UI & Uso acidental dos alvos Jazzy antigos (\texttt{robot-up}) & Falha explícita apontando os alvos \texttt{*-humble} / \texttt{cin-*} \\
+P10 & Projeto + UI & Multicast SPDP bloqueado e fragmentação IP ($\approx$8\,KiB) na \texttt{TurtleLab} & XML unicast bilateral, \texttt{DontRoute true}, \texttt{MaxMessageSize 1400B} e \texttt{robot-dds-diag-humble} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Dois pontos permanecem formalmente em aberto nesta versão do texto: a conclusão
+da corrida completa no TurtleBot4 físico com as mitigações de unicast e
+fragmentação IP ativas, e a leitura BLE embarcada no robô (atualmente realizada
+nos celulares e computador das autoras). Os resultados quantitativos em hardware
+físico não estão incluídos neste documento.
 
 \section{Considerações Finais}
 \label{sec:res_conclusao}

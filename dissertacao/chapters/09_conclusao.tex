@@ -244,11 +244,14 @@ A agenda de trabalhos futuros pode ser organizada em três horizontes.
 \textbf{Curto prazo}, coerente com a urgência declarada na Seção~\ref{sec:limitacoes}:
 
 \begin{itemize}
-    \item \textbf{Usar o framework com o TurtleBot4 real na UFPE}, no
+    \item \textbf{Concluir a validação no TurtleBot4 real na UFPE}, no
     experimento de conectividade BLE descrito na Seção~\ref{sec:res_cbsoft}:
-    o próximo passo concreto, já preparado em simulação. Em seguida, repetir
-    o protocolo record--replay em hardware físico, a extensão mais urgente
-    deste trabalho (Seção~\ref{sec:limitacoes}).
+    a integração em campo já gerou a imagem dedicada em ROS~2 Humble, o suporte
+    a \textit{namespace} (\texttt{/\allowbreak tb1}), o unicast Cyclone~DDS e a
+    mitigação de fragmentação IP sobre Wi-Fi, restando completar a série de
+    corridas no robô físico e integrar a leitura BLE embarcada. Em seguida,
+    repetir o protocolo record--replay em hardware físico, a extensão mais
+    urgente deste trabalho (Seção~\ref{sec:limitacoes}).
 
     \item Ampliar a campanha controlada para múltiplas rotas com obstáculos
     dinâmicos e $N$ de réplicas por cenário maior (15--20 ou mais), para
