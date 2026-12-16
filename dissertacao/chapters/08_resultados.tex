@@ -410,6 +410,76 @@ janela de busca limitada do \textit{scan matching} \cite{macenski2021slam}
 e a sensibilidade a ambientes com estrutura repetida, risco genérico de
 SLAM, podem não generalizar para mapas/rotas substancialmente maiores.
 
+\subsection{Campanha Complementar em Rota Longa (\textasciitilde96\,m)}
+\label{sec:res_rota_longa}
+
+As campanhas anteriores usam rotas de no máximo \textasciitilde11\,m. Para
+verificar se a repetibilidade observada se mantém numa rota de escala
+realista, executou-se uma campanha adicional, também fora do desenho formal
+QA1--QA4, na rota em ``L'' do estudo de caso BLE (Seção~\ref{sec:res_cbsoft}):
+\textasciitilde96\,m, com uma curva, no mundo \texttt{cbsoft\_\allowbreak open},
+localização por AMCL sobre o mapa e o mesmo protocolo da campanha final
+(relançamento completo da simulação, do Nav2 e dos nós de coleta a cada
+replay; $N=10$; \texttt{replay\_\allowbreak 01} como referência). Os bags
+gravaram \texttt{/\allowbreak odom}, \texttt{/\allowbreak amcl\_\allowbreak pose}
+e a pose verdadeira do simulador. As dez execuções completaram a rota, com
+comprimento médio de 96,11\,m (\textit{ground truth}) e duração de
+$401{,}9 \pm 3{,}3$\,s ($\text{CV}_t = 0{,}81\%$).
+
+Além do RMSE em tempo normalizado usado em QA2, reporta-se o \textbf{desvio
+lateral} (\textit{cross-track}): a distância de cada ponto da trajetória ao
+caminho percorrido pela referência. As duas medidas se complementam: o RMSE
+em tempo normalizado compara posições no mesmo instante relativo e, por isso,
+também acumula diferenças de ritmo ao longo da rota (estar alguns centímetros
+``atrás'' da referência), enquanto o desvio lateral mede apenas o quanto o
+robô se afasta do caminho.
+
+\begin{table}[H]
+\centering
+\caption{Campanha em rota longa (\textasciitilde96\,m): métricas contra o \texttt{replay\_01}, a partir do \textit{ground truth} (média e IC 95\%, $N=9$ comparações).}
+\label{tab:rota_longa}
+\begin{tabularx}{\textwidth}{X>{\raggedleft\arraybackslash}p{4.2cm}>{\raggedleft\arraybackslash}p{2.2cm}}
+\toprule
+\textbf{Métrica} & \textbf{Média [IC 95\%] (cm)} & \textbf{Máximo (cm)} \\
+\midrule
+RMSE em tempo normalizado (mesma métrica de QA2) & 10,99 [9,76; 12,21] & 13,42 \\
+RMSE do desvio lateral                           & 7,67 [6,40; 8,95]   & 10,30 \\
+Maior desvio lateral em cada replay              & 21,56 [18,16; 24,96] & 30,17 \\
+Erro final (\textit{endpoint})                   & 3,93 [2,78; 5,07]   & 5,81 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{overlay_rota_longa_gt.png}
+\caption{Trajetórias dos dez replays na rota de \textasciitilde96\,m
+(\textit{ground truth}): (a) rota completa; (b) detalhe da curva, onde se
+concentra a maior parte do desvio lateral.}
+\label{fig:rota_longa}
+\end{figure}
+
+Numa rota \textasciitilde116 vezes mais longa que a da campanha final, o RMSE
+cresceu de 3,35\,cm para 10,99\,cm, permanecendo abaixo do limiar de 25\,cm em
+todos os replays, e o erro final continuou da ordem de poucos centímetros. O
+maior desvio pontual (30,17\,cm, em um único replay) ocorre na curva
+(Figura~\ref{fig:rota_longa}b), onde o controlador corta o canto de forma
+ligeiramente diferente a cada execução. Esse resultado amplia o escopo de H2
+de uma rota curta para uma rota de escala realista, ainda em simulação.
+
+A campanha também revelou um cuidado metodológico. Calculado sobre
+\texttt{/\allowbreak amcl\_\allowbreak pose}, o RMSE em tempo normalizado
+subiu para 41,59\,cm (IC [25,36; 57,83]), embora o desvio lateral pelo AMCL
+(7,37\,cm) coincida com o do \textit{ground truth} (7,67\,cm). A diferença
+vem da fonte, não do robô: o AMCL publica a pose em baixa frequência
+(\textasciitilde1\,Hz nesta rota) e com saltos de correção, o que distorce a
+comparação instante a instante; o erro médio de localização do AMCL contra o
+\textit{ground truth} foi de 18,2\,cm por replay. Assim, em rotas longas com
+AMCL, o desvio lateral é a métrica mais robusta para comparar replays, e o
+RMSE em tempo normalizado deve ser calculado sobre uma fonte de alta
+frequência --- o \textit{ground truth} na simulação ou, no robô físico, uma
+referência externa.
+
 \section{Piloto FUUT: Primeira Verificação Cruzada via Observação Exógena}
 \label{sec:res_fuut_piloto}
 
