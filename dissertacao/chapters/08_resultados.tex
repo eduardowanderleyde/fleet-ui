@@ -410,7 +410,7 @@ janela de busca limitada do \textit{scan matching} \cite{macenski2021slam}
 e a sensibilidade a ambientes com estrutura repetida, risco genérico de
 SLAM, podem não generalizar para mapas/rotas substancialmente maiores.
 
-\subsection{Campanha Complementar em Rota Longa (\textasciitilde96\,m)}
+\subsection{Campanha Complementar em Rota Longa (\textasciitilde96\,m, Simulação)}
 \label{sec:res_rota_longa}
 
 As campanhas anteriores usam rotas de no máximo \textasciitilde11\,m. Para
@@ -881,11 +881,13 @@ Com isso, o ciclo completo do Fleet UI em hardware real --- descoberta DDS,
 pré-voo automatizado, conexão via interface web, localização AMCL, navegação
 autônoma Nav2 e gravação padronizada em \texttt{rosbag2} SQLite3 --- foi
 demonstrado em campo. Permanecem como etapa seguinte fora do escopo medido nesta
-sessão: (i)~a série controlada repetida ($N \ge 5$) com medição física externa
-no corredor \texttt{hall\_\allowbreak cin\_\allowbreak v4} para quantificar a
-repetibilidade em hardware (H2-real); (ii)~a corrida completa de 95\,m integrada
-à leitura BLE embarcada no robô; e (iii)~a avaliação qualitativa de usabilidade
-(H4) com as pesquisadoras colaboradoras.
+sessão: (i)~a série controlada repetida ($N \ge 5$) do mesmo percurso planejado
+(\texttt{sala\_\allowbreak 1m\_\allowbreak 15esq\_\allowbreak 1m}, \textasciitilde2\,m), com
+medição física externa do ponto final, para quantificar a repetibilidade em
+hardware (H2-real); e (ii)~a avaliação qualitativa de usabilidade (H4) com as
+pesquisadoras colaboradoras. A rota de \textasciitilde96\,m do estudo de caso BLE
+permanece avaliada apenas em simulação (Seções~\ref{sec:res_rota_longa}
+e~\ref{sec:res_cbsoft}).
 
 \section{Considerações Finais}
 \label{sec:res_conclusao}
