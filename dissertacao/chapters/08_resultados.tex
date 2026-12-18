@@ -734,7 +734,7 @@ conjunto concreto de achados de engenharia de campo (Tabela~\ref{tab:ufpe_campo_
 
 \begin{table}[H]
 \centering
-\caption{Problemas registrados nas sessões de integração em campo no CIn-UFPE (10/11 a 01/12/2026) e respectivas mitigações.}
+\caption{Problemas registrados nas sessões de integração em campo no CIn-UFPE (10/11 a 18/12/2026) e respectivas mitigações.}
 \label{tab:ufpe_campo_problemas}
 \small\setlength{\tabcolsep}{4pt}
 \begin{tabularx}{\textwidth}{ll>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X}
@@ -747,15 +747,137 @@ P04/P07 & Fleet UI & Perda de dados/permissão \texttt{root} em volumes Docker &
 P08/P11 & Projeto & Disco cheio ($\approx$12\,GB) e relógio do robô atrasado & Limpeza de cache Docker e sincronização de relógio via SSH \\
 P09 & Fleet UI & Uso acidental dos alvos Jazzy antigos (\texttt{robot-up}) & Falha explícita apontando os alvos \texttt{*-humble} / \texttt{cin-*} \\
 P10 & Projeto + UI & Multicast SPDP bloqueado e fragmentação IP ($\approx$8\,KiB) na \texttt{TurtleLab} & XML unicast bilateral, \texttt{DontRoute true}, \texttt{MaxMessageSize 1400B} e \texttt{robot-dds-diag-humble} \\
+P12 & Projeto + UI & \texttt{AllowMulticast} padrão descarta \texttt{/tb1/scan} (0\,Hz); \texttt{false} perde a base Create~3 (porta 47030) & \texttt{AllowMulticast=\allowbreak spdp} em \texttt{cyclone\_\allowbreak unicast.py} (SPDP multicast + dados unicast) \\
+P13 & Fleet UI & \texttt{TopicMetadata} no \texttt{sensor\_\allowbreak collector} falhava no Humble (4 args vs.\ 5 no Jazzy) & Fallback \texttt{try/except TypeError} compatível com Humble e Jazzy \\
+P14 & Projeto & Base Create~3 em \texttt{Docked} parou \texttt{/tb1/odom} e tinha relógio atrasado $\approx$115 dias & Retirada da base, SSH sem atraso de senha e sincronização NTP via \texttt{chrony} do RPi \\
+P15 & Fleet UI & \texttt{ResizeObserver} resetava zoom do mapa a cada 200\,ms; \textit{pan} exigia botão direito & Trava de zoom manual, botões \textit{Perto}/\texttt{+}/\texttt{-} e arrasto com clique esquerdo \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Dois pontos permanecem formalmente em aberto nesta versão do texto: a conclusão
-da corrida completa no TurtleBot4 físico com as mitigações de unicast e
-fragmentação IP ativas, e a leitura BLE embarcada no robô (atualmente realizada
-nos celulares e computador das autoras). Os resultados quantitativos em hardware
-físico não estão incluídos neste documento.
+\subsection{Validação em Hardware Real no CIn-UFPE (Sessão de 18/12/2026)}
+\label{sec:res_ufpe_hardware}
+
+Em 18/12/2026, o autor conduziu uma sessão técnica no CIn-UFPE operando o
+TurtleBot4 físico (\textit{namespace} \texttt{/\allowbreak tb1}) a partir de
+um computador portátil macOS ARM64 executando a máquina virtual Ubuntu~22.04
+\texttt{fleet-cin} com rede Wi-Fi em modo ponte (\texttt{socket\_\allowbreak vmnet},
+interface \texttt{lima0} em \texttt{192.168.50.102}) e a imagem
+\texttt{fleet-ui:humble}. O ponto de acesso portátil TP-Link da rede
+\texttt{TurtleLab} (\texttt{192.168.50.1}) opera montado sobre o próprio robô,
+eliminando perdas por alcance de rádio ao longo do percurso. A
+Figura~\ref{fig:ufpe_arquitetura} consolida o encaixe de todos os módulos
+validados em campo.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{campo_ufpe_arquitetura.pdf}
+\caption{Arquitetura completa do Fleet UI validada em campo no TurtleBot4 físico do CIn-UFPE (18/12/2026), integrando computador operador, VM Ubuntu ARM64 em modo ponte, contêineres ROS~2 Humble, Cyclone~DDS configurado e os dois computadores embarcados do robô (Raspberry Pi~4 e base Create~3).}
+\label{fig:ufpe_arquitetura}
+\end{figure}
+
+O diagnóstico em campo confirmou a hipótese de fragmentação IP e revelou um
+requisito adicional de configuração do Cyclone~DDS (P12): após aplicar
+\texttt{MaxMessageSize 1400B}, \texttt{FragmentSize 1300B} e o \textit{peer}
+\texttt{192.168.50.102} em \texttt{/etc/\allowbreak turtlebot4/\allowbreak cyclonedds\_\allowbreak rpi.xml}
+(com \textit{backup} datado e preservando \texttt{usb0}, \texttt{wlan0} e o
+\textit{peer} pré-existente), o comando \texttt{make cin-diag} descobriu os
+tópicos \texttt{/\allowbreak tb1/*} com \texttt{IpReasmFails: 0 $\rightarrow$ 0}
+e \texttt{IpFragCreates: 0 $\rightarrow$ 0}. Contudo, a entrega simultânea de
+dados exigiu diferenciar o tráfego de descoberta do tráfego de sensores
+(Figura~\ref{fig:ufpe_dds_diag}): com \texttt{AllowMulticast} padrão
+(\texttt{true}), o Raspberry~Pi enviava \texttt{/\allowbreak tb1/\allowbreak scan}
+por multicast (\texttt{239.255.0.1}) e o ponto de acesso descartava os pacotes
+grandes (0\,Hz na VM, embora o LiDAR operasse a 6,71\,Hz localmente no robô);
+com \texttt{AllowMulticast=false}, \texttt{/\allowbreak tb1/\allowbreak scan}
+passou a chegar a 6,5\,Hz, mas a base Create~3 (\texttt{192.168.50.100}, porta
+efêmera \texttt{47030}) deixou de ser descoberta por depender de SPDP
+multicast, zerando \texttt{/\allowbreak tb1/\allowbreak odom}. A diretiva
+\texttt{AllowMulticast=\allowbreak spdp} resolveu o impasse ao restringir
+o multicast à descoberta SPDP e forçar todos os dados em unicast.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.92\textwidth]{campo_ufpe_dds_diagnostico.pdf}
+\caption{Comparação empírica dos três regimes de \texttt{AllowMulticast} no Cyclone~DDS sobre a Wi-Fi \texttt{TurtleLab} (18/12/2026): apenas \texttt{spdp} sustenta simultaneamente \texttt{/tb1/scan} (6,8\,Hz) e \texttt{/tb1/odom} (19,6\,Hz).}
+\label{fig:ufpe_dds_diag}
+\end{figure}
+
+Adicionalmente, observou-se que a base Create~3 em estado \texttt{Docked}
+interrompia a publicação de \texttt{/\allowbreak tb1/\allowbreak odom},
+\texttt{IMU} e \texttt{Mouse} e apresentava relógio atrasado em $\approx$115
+dias (P14). Após retirar o robô da base de carregamento, sincronizar o
+Raspberry~Pi sem atraso de senha (via canal SSH persistente) e reiniciar o
+servidor \texttt{chrony} (\texttt{allow 192.168.186.0/24}), a base Create~3
+(\texttt{192.168.186.2}) sincronizou via NTP com zero descartes. Com ambos os
+ajustes ativos, a checagem pré-voo \texttt{make cin-check} aprovou
+\textbf{14/14 verificações} (22 nós descobertos, \texttt{/\allowbreak tb1/\allowbreak scan}
+a 6,8\,Hz com defasagem de $+0{,}214$\,s, \texttt{/\allowbreak tb1/\allowbreak odom}
+a 19,6\,Hz com defasagem de $+0{,}054$\,s e árvore TF
+\texttt{odom $\rightarrow$ base\_\allowbreak link} disponível).
+
+Pela interface web (\texttt{http://localhost:5173}, em modo robô real), o
+painel \textit{Robô real} concluiu \textbf{15/15 verificações}, ativou o AMCL e
+o Nav2 Humble no computador operador e executou o sinal físico de confirmação
+de comando (\texttt{robot\_\allowbreak wiggle.py}, giro de $\approx$10\textdegree{}
+no próprio eixo). Na primeira tentativa de replay com coleta, o nó
+\texttt{sensor\_\allowbreak collector} encerrou devido à diferença de assinatura
+de \texttt{TopicMetadata} entre ROS~2 Jazzy e Humble (P13), corrigida em campo
+com \textit{fallback} compatível com ambas as distribuições; na sequência, cinco
+execuções com gravação efetiva em \texttt{rosbag2} SQLite3 foram registradas
+(Tabela~\ref{tab:ufpe_bags_reais}).
+
+\begin{table}[H]
+\centering
+\caption{Execuções gravadas em \texttt{rosbag2} SQLite3 no TurtleBot4 físico do CIn-UFPE em 18/12/2026 (excluindo o bag inicial vazio anterior à correção de P13).}
+\label{tab:ufpe_bags_reais}
+\small\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}Xrrrrr}
+\toprule
+\textbf{Hora (UTC)} & \textbf{Rota / Mapa} & \textbf{Tam.} & \textbf{Dur. (s)} & \textbf{Dist. odom (m)} & \textbf{Scans} & \textbf{Odom} \\
+\midrule
+18:21:00 & \texttt{teste\_1m} (\texttt{hall\_cin\_v4}, sala) & 596\,KB & 9,4 & 0,260 & 55 & 125 \\
+18:22:24 & \texttt{teste\_1m} (\texttt{hall\_cin\_v4}, sala) & 940\,KB & 12,0 & 0,811 & 86 & 207 \\
+18:23:04 & \texttt{teste\_1m} (\texttt{hall\_cin\_v4}, sala) & 884\,KB & 11,7 & 0,822 & 80 & 207 \\
+18:41:40 & \texttt{teste\_1m\_15esq\_1m} (\texttt{hall\_cin\_v4}, divergência AMCL) & 5,8\,MB & 81,2 & 1,127 & 544 & 1.366 \\
+\textbf{18:54:32} & \textbf{\texttt{sala\_\allowbreak 1m\_\allowbreak 15esq\_\allowbreak 1m} (\texttt{cbsoft\_\allowbreak open}, sala)} & \textbf{1,37\,MB} & \textbf{19,2} & \textbf{2,029} & \textbf{125} & \textbf{335} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Os registros evidenciaram dois comportamentos relevantes. Primeiro, executar o
+mapa do corredor (\texttt{hall\_\allowbreak cin\_\allowbreak v4}) dentro de uma
+sala aberta com geometria distinta provocou correções espúrias no AMCL na
+corrida das 18:41:40 (\texttt{/\allowbreak amcl\_\allowbreak pose} deslocou-se
+1,17\,m lateralmente, levando o Nav2 a ciclos de recuperação por 81,2\,s).
+Segundo, ao alternar o \texttt{map\_\allowbreak server} para o mapa livre
+\texttt{cbsoft\_\allowbreak open} (mantendo o LiDAR ativo no
+\textit{local\_\allowbreak costmap} para segurança contra obstáculos reais), a
+rota de validação \texttt{sala\_\allowbreak 1m\_\allowbreak 15esq\_\allowbreak 1m}
+(1,0\,m reto, curva de 15\textdegree{} à esquerda e mais 1,0\,m; total planejado
+2,00\,m) foi executada de forma contínua em 19,2\,s, percorrendo 2,029\,m em
+\texttt{/\allowbreak odom} (velocidade média de 0,106\,m/s), com 125 quadros
+LiDAR de 1.000 raios válidos cada, erro no ponto final de \textbf{8,46\,cm} e
+RMSE do desvio lateral de \textbf{7,43\,cm} (máximo de 19,01\,cm na transição da
+curva de 15\textdegree{}, abaixo do limiar prático de 25\,cm do Nav2;
+Figura~\ref{fig:ufpe_lidar_traj}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{campo_ufpe_lidar_trajetoria.png}
+\caption{Execução validada no TurtleBot4 físico (bag \texttt{18-54-32}, \texttt{sala\_1m\_15esq\_1m} sobre \texttt{cbsoft\_open}): (a)~nuvem LiDAR 2D reconstruída a partir dos 125 quadros reais (20.736 pontos) sobreposta à rota planejada e à trajetória \texttt{/odom} (erro final de 8,46\,cm); (b)~desvio lateral (\textit{cross-track}) ao longo dos 2,03\,m percorridos (RMSE de 7,43\,cm, abaixo do limiar de 25\,cm).}
+\label{fig:ufpe_lidar_traj}
+\end{figure}
+
+Com isso, o ciclo completo do Fleet UI em hardware real --- descoberta DDS,
+pré-voo automatizado, conexão via interface web, localização AMCL, navegação
+autônoma Nav2 e gravação padronizada em \texttt{rosbag2} SQLite3 --- foi
+comprovado em campo. Permanecem como etapa seguinte fora do escopo medido nesta
+sessão: (i)~a série controlada repetida ($N \ge 5$) com medição física externa
+no corredor \texttt{hall\_\allowbreak cin\_\allowbreak v4} para quantificar a
+repetibilidade em hardware (H2-real); (ii)~a corrida completa de 95\,m integrada
+à leitura BLE embarcada no robô; e (iii)~a avaliação qualitativa de usabilidade
+(H4) com as pesquisadoras colaboradoras.
 
 \section{Considerações Finais}
 \label{sec:res_conclusao}

@@ -34,8 +34,11 @@ simultaneous multi-robot fleet scenarios was not conducted in this dissertation.
 interface built on React and FastAPI allows researchers to define experiments, monitor
 sensor state, and visualise trajectories on the SLAM map without direct exposure to the
 ROS~2 command line. In a case study, the framework reproduced in simulation a BLE
-connectivity test from UFPE and its results table; use with the real TurtleBot4 there
-is the final step.
+connectivity test from UFPE (\textasciitilde96\,m, with a complementary
+$N=10$ campaign achieving 10.99\,cm ground-truth RMSE) and its results table,
+and was validated end-to-end on the physical TurtleBot4 at the laboratory
+(14/14 preflight checks, autonomous Nav2 navigation under ROS~2 Humble, and
+standardized SQLite3 bag recording via the web interface).
 
 \vspace{0.5cm}
 \noindent\textbf{Keywords}: autonomous navigation; path repeatability; mobile robot fleet;

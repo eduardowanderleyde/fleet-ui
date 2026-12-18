@@ -36,8 +36,11 @@ com frota simultânea não foi conduzida nesta dissertação. Uma interface web 
 FastAPI permite que pesquisadores definam experimentos, monitorem o estado dos sensores
 e visualizem trajetórias sobre o mapa SLAM sem exposição direta à linha de comando do
 ROS~2. Num estudo de caso, o framework reproduziu em simulação um teste de
-conectividade BLE da UFPE e sua tabela de resultados, e o mesmo sistema está em
-integração com o TurtleBot4 físico do laboratório.
+conectividade BLE da UFPE (\textasciitilde96\,m, com campanha complementar de
+$N=10$ replays obtendo RMSE de 10,99\,cm no \textit{ground truth}) e sua tabela
+de resultados, além de ter sido validado ponta a ponta no TurtleBot4 físico do
+laboratório (pré-voo 14/14, navegação autônoma Nav2 em ROS~2 Humble e coleta
+padronizada em SQLite3 via interface web).
 
 \vspace{0.5cm}
 \noindent\textbf{Palavras-chave}: navegação autônoma; repetibilidade de trajetórias;

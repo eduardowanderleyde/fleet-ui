@@ -80,8 +80,8 @@ de cada uma; o texto que segue detalha cada linha.
 \toprule
 \textbf{PP} & \textbf{Hipótese} & \textbf{Avaliada por} & \textbf{Resultado} \\
 \midrule
-PP1 & H1 & QA1 & Corroborada \\
-PP2 & H2 & QA2, QA3 & Corroborada (campanha final, $N=10$) \\
+PP1 & H1 & QA1 & Corroborada (simulação e validação técnica em hardware real) \\
+PP2 & H2 & QA2, QA3 & Corroborada em simulação ($N=10$, rota curta e rota longa de \textasciitilde96\,m) \\
 PP3 & H3 & QA4 & Evidência exploratória compatível, causalidade não estabelecida \\
 PP4 & H4 & --- (qualitativa) & Evidência funcional apenas; esforço percebido não avaliado \\
 \bottomrule
@@ -94,13 +94,24 @@ orquestrador (Seção~\ref{sec:orquestrador}), o script
 campanha com relançamento do stack expressam a sessão de validação final sem
 código adicional específico de experimento, apenas parâmetros de linha de
 comando (rota, número de réplicas, tópicos de coleta e diretório de saída).
+Adicionalmente, a sessão em campo de 18/12/2026
+(Seção~\ref{sec:res_ufpe_hardware}) validou esse mesmo fluxo ponta a ponta no
+TurtleBot4 físico do CIn-UFPE pela interface web, incluindo pré-voo
+automatizado (14/14 verificações), navegação autônoma Nav2 e gravação
+padronizada em \texttt{rosbag2} SQLite3.
 
-\textbf{PP2 (repetibilidade mensurável)}: corroborada no cenário controlado
-final. A campanha \texttt{dissertation\_\allowbreak clean01\_\allowbreak final\_\allowbreak manual},
-com $N=10$ replays independentes iniciados do mesmo estado, apresentou RMSE
+\textbf{PP2 (repetibilidade mensurável)}: corroborada em simulação nos dois
+regimes controlados. Na campanha \texttt{dissertation\_\allowbreak clean01\_\allowbreak final\_\allowbreak manual},
+com $N=10$ replays independentes iniciados do mesmo estado, obteve-se RMSE
 médio de 3,35\,cm e máximo de 4,76\,cm contra a execução de referência, além de
-erro final médio de 1,64\,cm. Esses valores ficam abaixo do limiar prático de
-25\,cm definido pela tolerância padrão de objetivo do Nav2.
+erro final médio de 1,64\,cm. Na campanha complementar em rota longa
+(\textasciitilde96\,m, Seção~\ref{sec:res_rota_longa}), o RMSE médio no
+\textit{ground truth} foi de 10,99\,cm (desvio lateral de 7,67\,cm e erro final
+de 3,93\,cm). Todos os valores ficam abaixo do limiar prático de 25\,cm definido
+pela tolerância padrão de objetivo do Nav2. Em hardware físico, a sessão de
+18/12/2026 comprovou a execução de uma rota com curva (2,03\,m, erro final de
+8,46\,cm e RMSE lateral de 7,43\,cm em \texttt{/\allowbreak odom}), mas ainda
+não uma série repetida ($N \ge 5$) com referência física externa.
 
 \textbf{PP3 (persistência fora do regime controlado)}: nem corroborada nem
 refutada de forma conclusiva. As campanhas exploratórias discutidas na
@@ -226,10 +237,13 @@ afetarem diretamente a interpretação dos resultados desta dissertação:
     em um cenário controlado.
 \end{itemize}
 
-A validação em simulação não captura os fenômenos físicos discutidos na
-validade externa (Seção~\ref{sec:ameacas}), na complementaridade entre simulação
-e hardware defendida por \citeonline{amigoni2010}; experimentos em hardware
-real são a extensão mais urgente deste trabalho.
+Embora a validação técnica ponta a ponta no TurtleBot4 físico do CIn-UFPE tenha
+sido concluída em 18/12/2026 (Seção~\ref{sec:res_ufpe_hardware}), a avaliação
+quantitativa de repetibilidade ($N=10$) permanece restrita à simulação, que não
+captura integralmente os fenômenos físicos discutidos na validade externa
+(Seção~\ref{sec:ameacas}), na complementaridade entre simulação e hardware
+defendida por \citeonline{amigoni2010}; campanhas repetidas com medição física
+externa em hardware real constituem a extensão mais urgente deste trabalho.
 
 O protocolo atual assume que o ambiente permanece estático entre as execuções.
 Qualquer variação (um objeto movido, uma pessoa cruzando o campo do LiDAR)
@@ -244,14 +258,15 @@ A agenda de trabalhos futuros pode ser organizada em três horizontes.
 \textbf{Curto prazo}, coerente com a urgência declarada na Seção~\ref{sec:limitacoes}:
 
 \begin{itemize}
-    \item \textbf{Concluir a validação no TurtleBot4 real na UFPE}, no
-    experimento de conectividade BLE descrito na Seção~\ref{sec:res_cbsoft}:
-    a integração em campo já gerou a imagem dedicada em ROS~2 Humble, o suporte
-    a \textit{namespace} (\texttt{/\allowbreak tb1}), o unicast Cyclone~DDS e a
-    mitigação de fragmentação IP sobre Wi-Fi, restando completar a série de
-    corridas no robô físico e integrar a leitura BLE embarcada. Em seguida,
-    repetir o protocolo record--replay em hardware físico, a extensão mais
-    urgente deste trabalho (Seção~\ref{sec:limitacoes}).
+    \item \textbf{Executar a campanha repetida e a corrida BLE completa no
+    TurtleBot4 real na UFPE} (Seção~\ref{sec:res_ufpe_hardware}): com a
+    comunicação Cyclone~DDS (\texttt{AllowMulticast=spdp}, \texttt{1400B}/\texttt{1300B}),
+    o pré-voo (14/14), o Nav2 Humble e a coleta SQLite3 já validados em campo no
+    robô físico, o passo imediato é executar a série controlada repetida
+    ($N \ge 5$) com medição física externa no corredor \texttt{hall\_\allowbreak cin\_\allowbreak v4},
+    concluir a corrida completa de 95\,m integrada à leitura BLE embarcada no
+    robô e conduzir o estudo qualitativo (H4/SUS) com as pesquisadoras
+    colaboradoras.
 
     \item Ampliar a campanha controlada para múltiplas rotas com obstáculos
     dinâmicos e $N$ de réplicas por cenário maior (15--20 ou mais), para
