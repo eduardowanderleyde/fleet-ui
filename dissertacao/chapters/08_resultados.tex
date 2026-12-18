@@ -765,7 +765,8 @@ um computador portátil macOS ARM64 executando a máquina virtual Ubuntu~22.04
 interface \texttt{lima0} em \texttt{192.168.50.102}) e a imagem
 \texttt{fleet-ui:humble}. O ponto de acesso portátil TP-Link da rede
 \texttt{TurtleLab} (\texttt{192.168.50.1}) opera montado sobre o próprio robô,
-eliminando perdas por alcance de rádio ao longo do percurso. A
+o que mantém o rádio sempre próximo dele (o efeito sobre percursos longos não
+foi medido nesta sessão). A
 Figura~\ref{fig:ufpe_arquitetura} consolida o encaixe de todos os módulos
 validados em campo.
 
@@ -776,8 +777,8 @@ validados em campo.
 \label{fig:ufpe_arquitetura}
 \end{figure}
 
-O diagnóstico em campo confirmou a hipótese de fragmentação IP e revelou um
-requisito adicional de configuração do Cyclone~DDS (P12): após aplicar
+O diagnóstico em campo foi compatível com a mitigação da fragmentação IP e
+revelou a causa que de fato impedia a entrega de dados (P12): após aplicar
 \texttt{MaxMessageSize 1400B}, \texttt{FragmentSize 1300B} e o \textit{peer}
 \texttt{192.168.50.102} em \texttt{/etc/\allowbreak turtlebot4/\allowbreak cyclonedds\_\allowbreak rpi.xml}
 (com \textit{backup} datado e preservando \texttt{usb0}, \texttt{wlan0} e o
@@ -787,12 +788,15 @@ e \texttt{IpFragCreates: 0 $\rightarrow$ 0}. Contudo, a entrega simultânea de
 dados exigiu diferenciar o tráfego de descoberta do tráfego de sensores
 (Figura~\ref{fig:ufpe_dds_diag}): com \texttt{AllowMulticast} padrão
 (\texttt{true}), o Raspberry~Pi enviava \texttt{/\allowbreak tb1/\allowbreak scan}
-por multicast (\texttt{239.255.0.1}) e o ponto de acesso descartava os pacotes
-grandes (0\,Hz na VM, embora o LiDAR operasse a 6,71\,Hz localmente no robô);
+por multicast (\texttt{239.255.0.1}) e o ponto de acesso descartava esse
+tráfego multicast --- inclusive tópicos pequenos, como \texttt{/\allowbreak tb1/\allowbreak ip}, o que
+descarta o tamanho da mensagem como causa (0\,Hz na VM, embora o LiDAR operasse a 6,71\,Hz localmente no robô);
 com \texttt{AllowMulticast=false}, \texttt{/\allowbreak tb1/\allowbreak scan}
 passou a chegar a 6,5\,Hz, mas a base Create~3 (\texttt{192.168.50.100}, porta
 efêmera \texttt{47030}) deixou de ser descoberta por depender de SPDP
-multicast, zerando \texttt{/\allowbreak tb1/\allowbreak odom}. A diretiva
+multicast, zerando \texttt{/\allowbreak tb1/\allowbreak odom}. Como não se
+repetiu o diagnóstico sem os limites de 1400\,B, a contribuição isolada dessa
+mitigação não foi medida. A diretiva
 \texttt{AllowMulticast=\allowbreak spdp} resolveu o impasse ao restringir
 o multicast à descoberta SPDP e forçar todos os dados em unicast.
 
@@ -857,10 +861,14 @@ rota de validação \texttt{sala\_\allowbreak 1m\_\allowbreak 15esq\_\allowbreak
 (1,0\,m reto, curva de 15\textdegree{} à esquerda e mais 1,0\,m; total planejado
 2,00\,m) foi executada de forma contínua em 19,2\,s, percorrendo 2,029\,m em
 \texttt{/\allowbreak odom} (velocidade média de 0,106\,m/s), com 125 quadros
-LiDAR de 1.000 raios válidos cada, erro no ponto final de \textbf{8,46\,cm} e
-RMSE do desvio lateral de \textbf{7,43\,cm} (máximo de 19,01\,cm na transição da
+LiDAR (20.736 pontos válidos no total), erro no ponto final de \textbf{8,46\,cm} e
+RMSE do desvio lateral em relação à rota planejada de \textbf{7,43\,cm} (máximo de 19,01\,cm na transição da
 curva de 15\textdegree{}, abaixo do limiar prático de 25\,cm do Nav2;
-Figura~\ref{fig:ufpe_lidar_traj}).
+Figura~\ref{fig:ufpe_lidar_traj}). Esses valores vêm de uma única execução e
+são medidos na própria odometria do robô, sem referência externa: como o mapa
+\texttt{cbsoft\_\allowbreak open} não corresponde à geometria da sala, o AMCL
+não dispunha de referências para corrigir a pose, e a medida indica a fidelidade
+do seguimento da rota, não a repetibilidade em hardware.
 
 \begin{figure}[H]
 \centering
@@ -872,7 +880,7 @@ Figura~\ref{fig:ufpe_lidar_traj}).
 Com isso, o ciclo completo do Fleet UI em hardware real --- descoberta DDS,
 pré-voo automatizado, conexão via interface web, localização AMCL, navegação
 autônoma Nav2 e gravação padronizada em \texttt{rosbag2} SQLite3 --- foi
-comprovado em campo. Permanecem como etapa seguinte fora do escopo medido nesta
+demonstrado em campo. Permanecem como etapa seguinte fora do escopo medido nesta
 sessão: (i)~a série controlada repetida ($N \ge 5$) com medição física externa
 no corredor \texttt{hall\_\allowbreak cin\_\allowbreak v4} para quantificar a
 repetibilidade em hardware (H2-real); (ii)~a corrida completa de 95\,m integrada
