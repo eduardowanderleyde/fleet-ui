@@ -440,9 +440,11 @@ export function useMapCanvas({ robotId, poses, spawnOffsets, waypoints, onRouteO
         if (!imgRef.current) imgRef.current = new Image()
         const dataUrl = `data:image/png;base64,${data.png_b64}`
         if (imgRef.current.src !== dataUrl) {
-          imgRef.current.src = dataUrl
-          imgRef.current.onload = () => {
-            activeKnownRef.current = knownOnly(imgRef.current)
+          const img = imgRef.current
+          img.src = dataUrl
+          img.onload = () => {
+            if (imgRef.current !== img) return  // trocou de robô enquanto carregava
+            activeKnownRef.current = knownOnly(img)
             fitMap()
             setMapOk(true)
             draw()
