@@ -48,16 +48,18 @@ ARGUMENTS = [
 
 def _make_bridge_yaml(namespace: str) -> str:
     """Copia tb4_bridge.yaml prefixando ros_topic_name/gz_topic_name com /<namespace>
-    (mesmo padrão do xacro forkado). O tópico clock fica global/compartilhado."""
+    (mesmo padrão do xacro forkado). O tópico clock fica de fora: o bridge dele
+    é único e sobe em turtlebot4_multi_sim.launch.py."""
     sim_dir = get_package_share_directory("nav2_minimal_tb4_sim")
     src = os.path.join(sim_dir, "configs", "tb4_bridge.yaml")
     with open(src) as f:
         entries = yaml.safe_load(f)
+    # Um bridge de /clock por robô, além do global, publica o mesmo relógio
+    # fora de ordem e o tempo simulado anda pra trás.
+    entries = [e for e in entries if e['ros_topic_name'].strip('/') != 'clock']
 
     prefix = f"/{namespace}" if namespace else ""
     for entry in entries:
-        if entry.get("ros_topic_name") == "clock":
-            continue
         entry["ros_topic_name"] = prefix + "/" + entry["ros_topic_name"].lstrip("/")
         entry["gz_topic_name"] = prefix + "/" + entry["gz_topic_name"].lstrip("/")
 

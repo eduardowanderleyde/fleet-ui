@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import MapView from './MapView'
+import { getMap } from '../api/fleetApi'
 
 // backend sempre offline nos testes: as rotas de mapa resolvem como
 // "sem mapa disponível" pra não precisar simular uma imagem SLAM carregando.
@@ -38,5 +39,17 @@ describe('MapView', () => {
     const canvas = screen.getByRole('img')
     expect(() => fireEvent.click(canvas, { clientX: 150, clientY: 120 })).not.toThrow()
     expect(onAddWaypoint).not.toHaveBeenCalled()
+  })
+
+  // Regressão: só o mapa do robô ativo era buscado, e os demais apareciam
+  // andando em área cinza (desconhecida) mesmo já tendo mapeado o corredor.
+  it('busca também o mapa dos outros robôs com pose válida', async () => {
+    getMap.mockClear()
+    const poses = { tb1: { x: 0, y: 0, yaw: 0, valid: true }, tb2: { x: 0, y: 2, yaw: 0, valid: true }, tb3: { valid: false } }
+    render(<MapView robotId="tb1" poses={poses} waypoints={[]} />)
+
+    await waitFor(() => expect(getMap).toHaveBeenCalledWith('tb2'))
+    expect(getMap).toHaveBeenCalledWith('tb1')
+    expect(getMap).not.toHaveBeenCalledWith('tb3')
   })
 })

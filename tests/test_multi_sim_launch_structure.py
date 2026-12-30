@@ -13,6 +13,8 @@ import os
 import unittest
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 
 def _workspace_sourced() -> bool:
@@ -40,6 +42,7 @@ except ImportError:
 # pensados pra `import nome_do_modulo` normal (ros2 launch os carrega via
 # caminho de arquivo, não import), então este teste faz o mesmo.
 LAUNCH_FILE = ROOT / "fleet_ws" / "src" / "fleet_orchestrator" / "launch" / "turtlebot4_multi_sim.launch.py"
+SPAWN_FILE = LAUNCH_FILE.with_name("spawn_multi_tb4.launch.py")
 
 
 def _import_multi_sim_launch():
@@ -66,6 +69,19 @@ class MultiSimLaunchStructureTests(unittest.TestCase):
             os.environ.pop("FLEET_ROBOTS", None)
         else:
             os.environ["FLEET_ROBOTS"] = self._orig_fleet_robots
+
+    def test_robot_bridge_does_not_publish_clock(self):
+        """Só o bridge global publica /clock. Com um por robô, a mesma
+        mensagem chega fora de ordem e o tempo simulado anda pra trás."""
+        spec = importlib.util.spec_from_file_location("spawn_multi_under_test", SPAWN_FILE)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        path = Path(mod._make_bridge_yaml("tb1"))
+        self.addCleanup(path.unlink)
+        topics = [e["ros_topic_name"] for e in yaml.safe_load(path.read_text())]
+
+        self.assertTrue(topics)
+        self.assertFalse([t for t in topics if t.strip("/").split("/")[-1] == "clock"])
 
     def test_default_robot_count_is_two_not_three(self):
         """Regressão direta do commit 762f5a4: default é 2 robôs (tb1,tb2),

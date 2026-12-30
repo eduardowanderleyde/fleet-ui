@@ -44,7 +44,7 @@ const DEFAULT_CFG = {
 
 // Pose de spawn de cada robô no mundo Gazebo compartilhado — tem que bater
 // com DEFAULT_POSES em turtlebot4_multi_sim.launch.py. Usado só pra alinhar
-// os marcadores de múltiplos robôs num mesmo mapa (ver allPoses); não afeta
+// os marcadores e os mapas de múltiplos robôs numa mesma tela; não afeta
 // navegação nem SLAM, que continuam 100% independentes por robô.
 const SPAWN_OFFSETS = { tb1: [0, 0], tb2: [0, 2], tb3: [0, 4] }
 
@@ -432,6 +432,7 @@ export default function App() {
           <MapView
             robotId={effectiveRobotId}
             poses={allPoses}
+            spawnOffsets={SPAWN_OFFSETS}
             waypoints={cfg.command === 'record' ? cfg.points : replayPoses}
             onAddWaypoint={cfg.command === 'record' ? addWaypoint : undefined}
             onRouteOutsideChange={setRouteOutside}
