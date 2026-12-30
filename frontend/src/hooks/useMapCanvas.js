@@ -51,14 +51,30 @@ function countOutside(points, live, plan) {
   return points.filter(p => !inside(p)).length
 }
 
+// Copia um mapa SLAM deixando transparente o que ele ainda não conhece (no PNG
+// do backend só o desconhecido é semitransparente).
+function knownOnly(img) {
+  const c = document.createElement('canvas')
+  c.width = img.naturalWidth
+  c.height = img.naturalHeight
+  const ctx = c.getContext('2d')
+  ctx.drawImage(img, 0, 0)
+  const d = ctx.getImageData(0, 0, c.width, c.height)
+  for (let i = 3; i < d.data.length; i += 4) if (d.data[i] < 255) d.data[i] = 0
+  ctx.putImageData(d, 0, 0)
+  return c
+}
+
 // Toda a lógica imperativa do mapa (desenho em canvas, carga de imagens,
 // zoom/pan, conversão de coordenadas) — separada de MapView pra deixar o
 // componente só com composição/JSX. Devolve refs + estado + handlers.
-export function useMapCanvas({ robotId, poses, waypoints, onRouteOutsideChange, defaultMapName }) {
+export function useMapCanvas({ robotId, poses, spawnOffsets, waypoints, onRouteOutsideChange, defaultMapName }) {
   const canvasRef    = useRef(null)
   const imgRef       = useRef(null)   // SLAM PNG
   const floorImgRef  = useRef(null)   // Planta estática
   const mapMeta      = useRef(null)
+  const otherMapsRef = useRef({})     // robot_id -> {meta, png, known} dos demais robôs
+  const activeKnownRef = useRef(null) // parte conhecida do mapa do robô ativo
   const scaleRef     = useRef(1)
   const floorMetaRef = useRef(null)   // metadados da planta de fundo carregada
   const panRef       = useRef({ x: 0, y: 0 })
@@ -179,6 +195,28 @@ export function useMapCanvas({ robotId, poses, waypoints, onRouteOutsideChange, 
         panRef.current.x, panRef.current.y,
         mapMeta.current.width * scaleRef.current,
         mapMeta.current.height * scaleRef.current)
+
+      // Cada robô faz o próprio SLAM: soma o que os outros já mapearam, senão
+      // eles aparecem andando em área cinza. 'darken' mantém as paredes de todos.
+      const others = Object.values(otherMapsRef.current)
+      if (W && H && others.length && activeKnownRef.current) {
+        const layer = document.createElement('canvas')
+        layer.width = W
+        layer.height = H
+        const lctx = layer.getContext('2d')
+        lctx.imageSmoothingEnabled = false
+        lctx.globalCompositeOperation = 'darken'
+        // O (0,0) de cada mapa é o ponto onde aquele robô nasceu.
+        const [refX, refY] = spawnOffsets?.[robotId] || [0, 0]
+        ;[{ rid: robotId, meta: mapMeta.current, known: activeKnownRef.current }, ...others].forEach(({ rid, meta: o, known }) => {
+          const [ox, oy] = spawnOffsets?.[rid] || [0, 0]
+          const k = o.resolution / m.resolution * scaleRef.current
+          const c = worldToCanvas(o.origin_x + ox - refX, o.origin_y + oy - refY + o.height * o.resolution)
+          lctx.drawImage(known, c.x, c.y, o.width * k, o.height * k)
+        })
+        ctx.globalAlpha = 1
+        ctx.drawImage(layer, 0, 0)
+      }
       ctx.globalAlpha = 1
     }
 
@@ -308,7 +346,7 @@ export function useMapCanvas({ robotId, poses, waypoints, onRouteOutsideChange, 
       ctx.textBaseline = 'bottom'
       ctx.fillText(`${target < 1 ? target * 100 + 'cm' : target + 'm'}`, bx + barPx / 2, by - 3)
     }
-  }, [poses, robotId, waypoints, worldToCanvas, activeMap, showFloor, floorOpacity, floorOffset, floorScale, savedMapMeta])
+  }, [poses, robotId, spawnOffsets, waypoints, worldToCanvas, activeMap, showFloor, floorOpacity, floorOffset, floorScale, savedMapMeta])
 
   // Lista mapas disponíveis (warehouse sempre presente + o que o backend
   // tiver salvo: 'slam' se já rodou SLAM, ou qualquer mapa importado via
@@ -381,6 +419,8 @@ export function useMapCanvas({ robotId, poses, waypoints, onRouteOutsideChange, 
   useEffect(() => {
     mapMeta.current = null
     imgRef.current = null
+    otherMapsRef.current = {}
+    activeKnownRef.current = null
     setMapOk(false)
   }, [robotId])
 
@@ -402,6 +442,7 @@ export function useMapCanvas({ robotId, poses, waypoints, onRouteOutsideChange, 
         if (imgRef.current.src !== dataUrl) {
           imgRef.current.src = dataUrl
           imgRef.current.onload = () => {
+            activeKnownRef.current = knownOnly(imgRef.current)
             fitMap()
             setMapOk(true)
             draw()
@@ -415,6 +456,34 @@ export function useMapCanvas({ robotId, poses, waypoints, onRouteOutsideChange, 
     const t = setInterval(fetchMap, 1500)
     return () => { alive = false; clearInterval(t) }
   }, [draw, robotId])
+
+  // Mapas dos demais robôs com pose válida, desenhados junto com o do ativo.
+  const otherIds = Object.entries(poses || {})
+    .filter(([rid, p]) => rid && rid !== robotId && p?.valid).map(([rid]) => rid).sort().join(',')
+  const drawRef = useRef(null)
+  drawRef.current = draw
+  useEffect(() => {
+    let alive = true
+    const ids = otherIds ? otherIds.split(',') : []
+    Object.keys(otherMapsRef.current).forEach(rid => { if (!ids.includes(rid)) delete otherMapsRef.current[rid] })
+    const fetchOthers = () => ids.forEach(async rid => {
+      try {
+        const data = await getMap(rid)
+        if (!alive || !data.available || otherMapsRef.current[rid]?.png === data.png_b64) return
+        const { png_b64: png, resolution, origin_x, origin_y, width, height } = data
+        const img = new Image()
+        img.onload = () => {
+          if (!alive) return
+          otherMapsRef.current[rid] = { rid, png, known: knownOnly(img), meta: { resolution, origin_x, origin_y, width, height } }
+          drawRef.current?.()
+        }
+        img.src = `data:image/png;base64,${png}`
+      } catch { /* backend offline */ }
+    })
+    fetchOthers()
+    const t = setInterval(fetchOthers, 1500)
+    return () => { alive = false; clearInterval(t) }
+  }, [otherIds, robotId])
 
   // Redesenha quando pose ou waypoints mudam
   useEffect(() => { draw() }, [draw, poses, robotId, waypoints])

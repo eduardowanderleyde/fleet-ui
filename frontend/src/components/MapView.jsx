@@ -2,8 +2,8 @@ import { useMapCanvas } from '../hooks/useMapCanvas'
 import MapToolbar from './MapToolbar'
 import { color } from '../styles/tokens'
 
-export default function MapView({ robotId, poses, waypoints, onAddWaypoint, onRouteOutsideChange, defaultMapName }) {
-  const map = useMapCanvas({ robotId, poses, waypoints, onRouteOutsideChange, defaultMapName })
+export default function MapView({ robotId, poses, spawnOffsets, waypoints, onAddWaypoint, onRouteOutsideChange, defaultMapName }) {
+  const map = useMapCanvas({ robotId, poses, spawnOffsets, waypoints, onRouteOutsideChange, defaultMapName })
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, gap: '0.5rem' }}>
